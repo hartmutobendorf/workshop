@@ -3,6 +3,10 @@ base: ubuntu@24.04
 sdks:
   - name: go
     channel: 1.27/stable
+  - name: node
+    channel: latest/stable
+  - name: design-harness-sdk
+    channel: latest/edge
   - name: project-tools
   - name: system
 actions:
