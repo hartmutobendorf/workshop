@@ -30,6 +30,9 @@ and also has a number of global flags:
 .. include:: workshop-actions.rst
 
 
+.. include:: workshop-capabilities.rst
+
+
 .. include:: workshop-changes.rst
 
 

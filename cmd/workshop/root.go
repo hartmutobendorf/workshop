@@ -100,6 +100,7 @@ func (c *CmdRoot) Command() *cobra.Command {
 	cmd.AddCommand((&CmdInit{root: c}).Command())
 	cmd.AddCommand((&CmdLaunch{root: c}).Command())
 	cmd.AddCommand((&CmdList{root: c}).Command())
+	cmd.AddCommand((&CmdCapabilities{root: c}).Command())
 	cmd.AddCommand((&CmdChanges{root: c}).Command())
 	cmd.AddCommand((&CmdTasks{root: c}).Command())
 	cmd.AddCommand((&CmdRefresh{root: c}).Command())
@@ -196,6 +197,7 @@ func (c *CmdRoot) completeProjectPaths() cobra.CompletionFunc {
 
 func (c *CmdRoot) doCompleteProjectPaths(cmd *cobra.Command, toComplete string) ([]string, cobra.ShellCompDirective) {
 	requireProject := []string{
+		"capabilities",
 		"refresh",
 		"start",
 		"stop",
