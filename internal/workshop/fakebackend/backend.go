@@ -163,7 +163,7 @@ func New(baseDir string) (*FakeWorkshopBackend, error) {
 	be.ExecCallback = DoExecDefault
 	be.BaseDir = baseDir
 	be.SnapshotDir = filepath.Join(baseDir, "snapshots")
-	if err := os.MkdirAll(be.SnapshotDir, 0755); err != nil {
+	if err := os.MkdirAll(be.SnapshotDir, 0o755); err != nil {
 		return nil, err
 	}
 
@@ -211,6 +211,10 @@ func (f *FakeWorkshopBackend) UserProjects(ctx context.Context) ([]workshop.Proj
 }
 
 func (f *FakeWorkshopBackend) project(user, id string) *workshop.Project {
+	if id == sdk.CapabilityProjectID(user) {
+		project := workshop.CapabilityProject(user)
+		return &project
+	}
 	prjs := f.projects[user]
 	idx := slices.IndexFunc(prjs, func(p workshop.Project) bool { return p.ProjectId == id })
 	if idx != -1 {
@@ -299,7 +303,8 @@ func (f *FakeWorkshopBackend) resetWorkshop(ctx context.Context, file *workshop.
 		}
 		prj := f.project(user, projectId)
 
-		ws.Workshop = &workshop.Workshop{Backend: f,
+		ws.Workshop = &workshop.Workshop{
+			Backend:  f,
 			Name:     file.Name,
 			Running:  false,
 			User:     user,
@@ -351,13 +356,17 @@ func (f *FakeWorkshopBackend) RemoveWorkshop(ctx context.Context, name string) e
 	}
 
 	f.workshopLock.Lock()
-	_, ok := f.Workshops[projectId][name]
+	wp, ok := f.Workshops[projectId][name]
 	delete(f.Workshops[projectId], name)
 	f.workshopLock.Unlock()
 	if !ok {
 		return workshop.ErrWorkshopNotLaunched
 	}
-	return nil
+	root, err := wp.WorkshopFilesystem.FsBackend.(*fsutil.BasePathFs).RealPath(".")
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(root)
 }
 
 func (s *FakeWorkshopBackend) StartWorkshop(ctx context.Context, name string) error {
@@ -506,7 +515,7 @@ func (f *FakeWorkshopBackend) ProjectWorkshops(ctx context.Context) ([]*workshop
 	}
 	f.workshopLock.Unlock()
 
-	var workshops = make([]*workshop.Workshop, 0)
+	workshops := make([]*workshop.Workshop, 0)
 	for _, name := range names {
 		ws, _ := f.Workshop(ctx, name)
 		workshops = append(workshops, ws)
@@ -577,6 +586,17 @@ func (s *FakeWorkshopBackend) RemoveWorkshopStash(ctx context.Context, name stri
 	s.workshopLock.Lock()
 	defer s.workshopLock.Unlock()
 
+	stash := s.StashedWorkshops[projectId]["stash-"+name]
+	if stash == nil {
+		return nil
+	}
+	root, err := stash.WorkshopFilesystem.FsBackend.(*fsutil.BasePathFs).RealPath(".")
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(root); err != nil {
+		return err
+	}
 	delete(s.StashedWorkshops[projectId], "stash-"+name)
 	return nil
 }
@@ -598,7 +618,19 @@ func (s *FakeWorkshopBackend) UnstashWorkshop(ctx context.Context, name string) 
 		return fmt.Errorf("cannot unstash running %q workshop", name)
 	}
 
-	wp := copyWorkshop(stash)
+	wp, err := s.copyWorkshop(stash)
+	if err != nil {
+		return err
+	}
+	if previous := s.Workshops[projectId][name]; previous != nil {
+		root, err := previous.WorkshopFilesystem.FsBackend.(*fsutil.BasePathFs).RealPath(".")
+		if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(root); err != nil {
+			return err
+		}
+	}
 	wp.Name = name
 	s.Workshops[projectId][name] = wp
 
@@ -626,19 +658,38 @@ func (s *FakeWorkshopBackend) StashWorkshop(ctx context.Context, name string) er
 		s.StashedWorkshops[projectId] = make(map[string]*FakeWorkshop)
 	}
 
-	stash := copyWorkshop(wp)
+	stash, err := s.copyWorkshop(wp)
+	if err != nil {
+		return err
+	}
 	stash.Name = "stash-" + name
 	s.StashedWorkshops[projectId][stash.Name] = stash
 	return nil
 }
 
-func copyWorkshop(wp *FakeWorkshop) *FakeWorkshop {
+func (s *FakeWorkshopBackend) copyWorkshop(wp *FakeWorkshop) (*FakeWorkshop, error) {
 	wcpy := *wp.Workshop
 	wcpy.Sdks = maps.Clone(wcpy.Sdks)
 	wcpy.Profiles = maps.Clone(wcpy.Profiles)
 	result := *wp
 	result.Workshop = &wcpy
-	return &result
+	result.Devices = make(map[string]map[string]string, len(wp.Devices))
+	for name, device := range wp.Devices {
+		result.Devices[name] = maps.Clone(device)
+	}
+	source, err := wp.WorkshopFilesystem.FsBackend.(*fsutil.BasePathFs).RealPath(".")
+	if err != nil {
+		return nil, err
+	}
+	target, err := os.MkdirTemp(s.BaseDir, "stash-")
+	if err != nil {
+		return nil, err
+	}
+	if err := copyWorkshopFiles(source, target); err != nil {
+		return nil, err
+	}
+	result.WorkshopFilesystem = fsutil.NewBasePathFs(target)
+	return &result, nil
 }
 
 func (s *FakeWorkshopBackend) userProject(ctx context.Context) (string, string, error) {
@@ -651,7 +702,53 @@ func (s *FakeWorkshopBackend) userProject(ctx context.Context) (string, string, 
 	if !ok {
 		return "", "", fmt.Errorf("context key user not found")
 	}
+	if sdk.IsCapabilityProjectID(projectId) && projectId != sdk.CapabilityProjectID(userName) {
+		return "", "", fmt.Errorf("capability namespace is not owned by the authenticated user")
+	}
 	return userName, projectId, nil
+}
+
+// UpdateWorkshopFile persists an applied definition without changing the fake
+// runtime's filesystem or running state.
+func (f *FakeWorkshopBackend) UpdateWorkshopFile(ctx context.Context, name string, file *workshop.File) error {
+	instance, err := f.Workshop(ctx, name)
+	if err != nil {
+		return err
+	}
+	if file.Name != name {
+		return fmt.Errorf("workshop definition name %q does not match %q", file.Name, name)
+	}
+	f.workshopLock.Lock()
+	defer f.workshopLock.Unlock()
+	instance.File = file
+	return nil
+}
+
+// UpdateCapabilityRuntime records an in-place SDK update without replacing or
+// relabelling the retained base filesystem.
+func (f *FakeWorkshopBackend) UpdateCapabilityRuntime(ctx context.Context, name string, file *workshop.File, format sdk.Revision, image workshop.BaseImage) error {
+	user, projectID, err := f.userProject(ctx)
+	if err != nil {
+		return err
+	}
+	if projectID != sdk.CapabilityProjectID(user) {
+		return fmt.Errorf("runtime is not a capability owned by the authenticated user")
+	}
+	instance, err := f.Workshop(ctx, name)
+	if err != nil {
+		return err
+	}
+	if instance.File.Base != file.Base || instance.Image != image {
+		return fmt.Errorf("in-place capability update cannot change its base image")
+	}
+	if err := f.UpdateWorkshopFile(ctx, name, file); err != nil {
+		return err
+	}
+	f.workshopLock.Lock()
+	defer f.workshopLock.Unlock()
+	instance.Format = format
+	instance.Image = image
+	return nil
 }
 
 func (b *FakeWorkshopBackend) GetBase(ctx context.Context, base string, runtime workshop.Runtime) (workshop.BaseImage, error) {
@@ -827,7 +924,7 @@ func (s *FakeWorkshopBackend) attachVolume(ctx context.Context, name string, mou
 		return fmt.Errorf("volume %q already mounted in %q", mount.What, name)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(mnt), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(mnt), 0o755); err != nil {
 		return err
 	}
 
@@ -1036,9 +1133,40 @@ func copyRegularFilesAndDirs(source, target string) error {
 			// Ignore symlinks because we use them to simulate mounts.
 			return nil
 		}
-		if err := os.Mkdir(tgt, 0755); !errors.Is(err, os.ErrExist) {
+		if err := os.Mkdir(tgt, 0o755); !errors.Is(err, os.ErrExist) {
 			return err
 		}
 		return nil
+	})
+}
+
+func copyWorkshopFiles(source, target string) error {
+	return fs.WalkDir(os.DirFS(source), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		local, err := filepath.Localize(path)
+		if err != nil {
+			return err
+		}
+		from, to := filepath.Join(source, local), filepath.Join(target, local)
+		switch {
+		case entry.Type().IsRegular():
+			return osutil.CopyFile(from, to, 0)
+		case entry.Type()&os.ModeSymlink != 0:
+			link, err := os.Readlink(from)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, to)
+		case entry.IsDir():
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			return os.MkdirAll(to, info.Mode().Perm())
+		default:
+			return fmt.Errorf("cannot copy unsupported fake runtime file %q", from)
+		}
 	})
 }

@@ -92,6 +92,11 @@ func (s *managerSuite) TestAddHandlers(c *check.C) {
 		"stash-workshop",
 		"create-state-storage",
 		"remove-state-storage",
+		"begin-capability-reconcile",
+		"commit-capability-reconcile",
+		"set-capability-running",
+		"update-capability-runtime",
+		"update-workshop-definition",
 	})
 }
 

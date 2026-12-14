@@ -108,8 +108,7 @@ func init() {
 	syscheck.RegisterCheck(checkStorageSpace)
 }
 
-type Backend struct {
-}
+type Backend struct{}
 
 var _ workshop.Backend = (*Backend)(nil)
 
@@ -442,6 +441,26 @@ func (s *Backend) LaunchOrRebuildWorkshop(ctx context.Context, file *workshop.Fi
 	if err != nil {
 		return err
 	}
+	rev := revert.New()
+	defer rev.Fail()
+	if sdk.IsCapabilityProjectID(projectId) {
+		if file.Runtime != workshop.RuntimeLXDContainer {
+			return fmt.Errorf("capabilities require an LXD container runtime")
+		}
+		config[capabilityOwnerKey] = username
+		config[capabilityNameKey] = file.Name
+		created, err := ensureCapabilityNetwork(conn, username, file.Name)
+		if err != nil {
+			return err
+		}
+		if created {
+			rev.Add(func() {
+				if err := removeCapabilityNetwork(conn, username, file.Name); err != nil {
+					logger.Noticef("cannot clean up capability network for %q: %v", file.Name, err)
+				}
+			})
+		}
+	}
 	req := api.InstancesPost{
 		InstancePut: api.InstancePut{
 			Config:  config,
@@ -450,20 +469,30 @@ func (s *Backend) LaunchOrRebuildWorkshop(ctx context.Context, file *workshop.Fi
 		Name: InstanceName(file.Name, projectId),
 		Type: instanceType(file.Runtime),
 	}
+	if sdk.IsCapabilityProjectID(projectId) {
+		// A capability never inherits the user's default LXD profile.
+		req.Profiles = []string{}
+	}
 
 	if !snapshot.IsBase() {
-		return s.launchOrRebuildFromSnapshot(conn, snapshotConn, usr, req, snapshot)
+		if err := s.launchOrRebuildFromSnapshot(conn, snapshotConn, usr, req, snapshot); err != nil {
+			return err
+		}
+	} else {
+		req.Source = api.InstanceSource{
+			Type:        api.SourceTypeImage,
+			Fingerprint: snapshot.Image.Fingerprint,
+		}
+		if err := s.launchOrRebuildFromImage(conn, usr, req); err != nil {
+			return err
+		}
+		if err := s.adjustInstanceTemplates(conn, req.Name, file.Runtime); err != nil {
+			return err
+		}
 	}
 
-	req.Source = api.InstanceSource{
-		Type:        api.SourceTypeImage,
-		Fingerprint: snapshot.Image.Fingerprint,
-	}
-	if err := s.launchOrRebuildFromImage(conn, usr, req); err != nil {
-		return err
-	}
-
-	return s.adjustInstanceTemplates(conn, req.Name, file.Runtime)
+	rev.Success()
+	return nil
 }
 
 func instanceType(runtime workshop.Runtime) api.InstanceType {
@@ -727,6 +756,26 @@ func (s *Backend) startWorkshop(conn lxd.InstanceServer, ctx context.Context, na
 	if err != nil {
 		return err
 	}
+	if sdk.IsCapabilityProjectID(projectId) {
+		user, _ := ctx.Value(workshop.ContextUser).(string)
+		if err := checkCapabilityInstance(inst, user, name); err != nil {
+			return err
+		}
+		if _, err := ensureCapabilityNetwork(conn, user, name); err != nil {
+			return err
+		}
+		network, _ := capabilityNetworkNames(user, name)
+		nic := inst.Devices["workshop.network"]
+		if nic["network"] != network || nic["security.mac_filtering"] != "true" ||
+			nic["security.ipv4_filtering"] != "true" || nic["security.ipv6_filtering"] != "true" || nic["ipv6.address"] != "none" {
+			return fmt.Errorf("capability %q has an unsafe network device", name)
+		}
+		if inst.StatusCode != api.Running && inst.StatusCode != api.Ready {
+			if err := s.installCapabilityRuntimeToken(conn, inst.Name); err != nil {
+				return err
+			}
+		}
+	}
 	timeout := startTimeoutContainer
 	if inst.Type != string(api.InstanceTypeContainer) {
 		timeout = startTimeoutVM
@@ -759,8 +808,10 @@ func (s *Backend) startWorkshop(conn lxd.InstanceServer, ctx context.Context, na
 		}
 	}
 
-	if err := s.addWorkshopCNAMEs(conn, ctx, name); err != nil {
-		logger.Noticef("On StartWorkshop: failed to add %q workshop CNAME records: %v", name, err)
+	if !sdk.IsCapabilityProjectID(projectId) {
+		if err := s.addWorkshopCNAMEs(conn, ctx, name); err != nil {
+			logger.Noticef("On StartWorkshop: failed to add %q workshop CNAME records: %v", name, err)
+		}
 	}
 
 	rev.Success()
@@ -905,8 +956,10 @@ func (s *Backend) stopWorkshop(conn lxd.InstanceServer, ctx context.Context, nam
 		return err
 	}
 
-	if err := s.removeWorkshopCNAMEs(conn, ctx, name); err != nil {
-		logger.Noticef("On StopWorkshop: failed to remove %q workshop CNAME records: %v", name, err)
+	if !sdk.IsCapabilityProjectID(projectId) {
+		if err := s.removeWorkshopCNAMEs(conn, ctx, name); err != nil {
+			logger.Noticef("On StopWorkshop: failed to remove %q workshop CNAME records: %v", name, err)
+		}
 	}
 
 	return nil
@@ -1136,7 +1189,7 @@ func (s *Backend) execCommand(conn lxd.InstanceServer, ctx context.Context, name
 	}
 
 	opmeta := op.Get()
-	var env = map[string]string{}
+	env := map[string]string{}
 	for k, v := range opmeta.Metadata["environment"].(map[string]any) {
 		if value, ok := v.(string); ok {
 			env[k] = value
@@ -1160,7 +1213,7 @@ func (s *Backend) execCommand(conn lxd.InstanceServer, ctx context.Context, name
 			// unconditionally right after the operation has exited, so it will not be
 			// blocked if we are here
 			<-done
-			var status = int(op.Get().Metadata["return"].(float64))
+			status := int(op.Get().Metadata["return"].(float64))
 			if status != 0 {
 				return &workshop.ErrExec{Status: status}
 			}
@@ -1206,21 +1259,25 @@ func (s *Backend) Workshop(ctx context.Context, name string) (*workshop.Workshop
 		return nil, fmt.Errorf("context key project-id not found")
 	}
 
-	projects, err := s.Projects(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	user, ok := ctx.Value(workshop.ContextUser).(string)
 	if !ok {
 		return nil, fmt.Errorf("context key %s not found", workshop.ContextUser)
 	}
 
-	idx := slices.IndexFunc(projects[user], func(p workshop.Project) bool { return p.ProjectId == projectId })
-	if idx == -1 {
-		return nil, fmt.Errorf("project %q not found", projectId)
+	var p workshop.Project
+	if sdk.IsCapabilityProjectID(projectId) {
+		p = workshop.CapabilityProject(user)
+	} else {
+		projects, err := s.Projects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		idx := slices.IndexFunc(projects[user], func(p workshop.Project) bool { return p.ProjectId == projectId })
+		if idx == -1 {
+			return nil, fmt.Errorf("project %q not found", projectId)
+		}
+		p = projects[user][idx]
 	}
-	p := projects[user][idx]
 
 	inst, _, err := conn.GetInstance(InstanceName(name, projectId))
 	if err != nil {
@@ -1228,6 +1285,12 @@ func (s *Backend) Workshop(ctx context.Context, name string) (*workshop.Workshop
 			return nil, workshop.ErrWorkshopNotLaunched
 		}
 		return nil, err
+	}
+	if sdk.IsCapabilityProjectID(projectId) {
+		if err := checkCapabilityInstance(inst, user, name); err != nil {
+			return nil, err
+		}
+		return s.loadWorkshop(conn, inst, user, p, nil)
 	}
 
 	var cnames []cname
@@ -1385,6 +1448,9 @@ func (s *Backend) ProjectWorkshops(ctx context.Context) ([]*workshop.Workshop, e
 	if !ok {
 		return nil, fmt.Errorf("context key %s not found", workshop.ContextUser)
 	}
+	if sdk.IsCapabilityProjectID(projectId) {
+		return nil, fmt.Errorf("capability namespace is not a software project")
+	}
 
 	conn, err := s.LxdClient(ctx)
 	if err != nil {
@@ -1439,12 +1505,18 @@ func (s *Backend) RemoveWorkshop(ctx context.Context, name string) (err error) {
 	defer conn.Disconnect()
 
 	op, err := conn.DeleteInstance(InstanceName(name, projectId), false)
-	if err != nil {
+	if err == nil {
+		// DeleteInstance cannot be cancelled in LXD.
+		err = op.Wait()
+	}
+	if !sdk.IsCapabilityProjectID(projectId) {
 		return err
 	}
-
-	// DeleteInstance cannot be cancelled in LXD.
-	return op.Wait()
+	if err != nil && !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return err
+	}
+	user, _ := ctx.Value(workshop.ContextUser).(string)
+	return removeCapabilityNetwork(conn, user, name)
 }
 
 func (s *Backend) WorkshopFs(ctx context.Context, name string) (fsutil.Fs, error) {
@@ -1476,6 +1548,9 @@ func ConnectLxd(ctx context.Context) (lxd.InstanceServer, error) {
 	if !ok {
 		return nil, fmt.Errorf("context key %s not found", workshop.ContextUser)
 	}
+	if err := validateCapabilityContext(ctx); err != nil {
+		return nil, err
+	}
 
 	project, err := lxdProjectName(user)
 	if err != nil {
@@ -1505,6 +1580,21 @@ func defaultDevices(usr *user.User, pid string, file *workshop.File) (map[string
 	devices := map[string]map[string]string{
 		"root":             {"type": "disk", "pool": storagePool, "path": "/"},
 		"workshop.network": {"type": "nic", "network": networkName, "name": "eth0"},
+	}
+	capability := sdk.IsCapabilityProjectID(pid)
+	if capability {
+		if pid != sdk.CapabilityProjectID(usr.Username) {
+			return nil, fmt.Errorf("capability namespace does not belong to user %q", usr.Username)
+		}
+		if file.Runtime != workshop.RuntimeLXDContainer {
+			return nil, fmt.Errorf("capabilities require an LXD container runtime")
+		}
+		network, _ := capabilityNetworkNames(usr.Username, file.Name)
+		devices["workshop.network"]["network"] = network
+		devices["workshop.network"]["security.mac_filtering"] = "true"
+		devices["workshop.network"]["security.ipv4_filtering"] = "true"
+		devices["workshop.network"]["security.ipv6_filtering"] = "true"
+		devices["workshop.network"]["ipv6.address"] = "none"
 	}
 
 	if file.Disk != "" {

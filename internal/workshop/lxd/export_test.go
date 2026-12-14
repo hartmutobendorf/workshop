@@ -17,13 +17,21 @@ package lxdbackend
 type CNAME = cname
 
 var (
-	DefaultConfig      = (*Backend).workshopConfig
-	DefaultDevices     = defaultDevices
-	ReadProjects       = readProjects
-	SaveProjects       = saveProjects
-	HandleImageUpdate  = handleImageUpdate
-	CheckServerVersion = checkVersion
-	GenerateCNAME      = generateCNAME
+	DefaultConfig                = (*Backend).workshopConfig
+	DefaultDevices               = defaultDevices
+	ReadProjects                 = readProjects
+	SaveProjects                 = saveProjects
+	HandleImageUpdate            = handleImageUpdate
+	CheckServerVersion           = checkVersion
+	GenerateCNAME                = generateCNAME
+	CapabilityNetworkNames       = capabilityNetworkNames
+	ValidateCapabilityContext    = validateCapabilityContext
+	EnsureCapabilityNetwork      = ensureCapabilityNetwork
+	RemoveCapabilityNetwork      = removeCapabilityNetwork
+	UpdateWorkshopFile           = updateWorkshopFile
+	UpdateCapabilityRuntime      = updateCapabilityRuntime
+	EnsureCapabilityRuntimeToken = ensureCapabilityRuntimeToken
+	SdkVolume                    = sdkVolume
 )
 
 func MockFirewallChecker(f func(string) string) func() {

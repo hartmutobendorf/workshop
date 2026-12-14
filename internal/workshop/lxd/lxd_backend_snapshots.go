@@ -318,6 +318,9 @@ func (s *Backend) TakeSnapshot(ctx context.Context, name string, snapshot worksh
 	if !ok {
 		return fmt.Errorf("context key project-id not found")
 	}
+	if sdk.IsCapabilityProjectID(projectId) {
+		return errors.New("capability runtimes cannot be used as SDK snapshots")
+	}
 
 	digest, err := s.HashSnapshot(snapshot)
 	if err != nil {
@@ -932,7 +935,14 @@ func (s *Backend) RemoveWorkshopStash(ctx context.Context, name string) error {
 	}
 	defer conn.Disconnect()
 
-	return s.deleteSnapshot(conn, instanceStashName(name, projectId))
+	if err := s.deleteSnapshot(conn, instanceStashName(name, projectId)); err != nil {
+		return err
+	}
+	if sdk.IsCapabilityProjectID(projectId) {
+		user, _ := ctx.Value(workshop.ContextUser).(string)
+		return removeCapabilityNetwork(conn, user, name)
+	}
+	return nil
 }
 
 func (s *Backend) deleteSnapshot(snapshotConn lxd.InstanceServer, snapshot string) error {

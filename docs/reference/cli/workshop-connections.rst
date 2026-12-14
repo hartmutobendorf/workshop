@@ -13,7 +13,7 @@ List interface connections.
 
 .. code-block:: console
 
-   $ workshop connections [<WORKSHOP>] [flags]
+   $ workshop connections [<WORKSHOP>|capability/<NAME>] [flags]
 
 .. rubric:: Description
 
@@ -29,6 +29,9 @@ Notes:
 
 - The "--all" option needn't be used with an argument;
   if a workshop is supplied, disconnected plugs are also listed.
+
+- Use capability/<NAME> to list that user's capability endpoints, including
+  disconnected secret plugs that can be authorized with "workshop connect".
 
 .. rubric:: Examples
 

@@ -276,6 +276,9 @@ func (iface *tunnelInterface) CheckCompatibleSlot(slot *sdk.SlotInfo, runtime wo
 }
 
 func (iface *tunnelInterface) MountConnectedPlug(spec *lxd_device.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) error {
+	if differentTunnelRuntimes(plug, slot) {
+		return mountCapabilityTunnel(spec, plug, slot, false)
+	}
 	entry := workshop.ProxyEntry{Name: plug.Name()}
 
 	if plug.Sdk().Type == sdk.System {
@@ -330,6 +333,94 @@ func (iface *tunnelInterface) MountConnectedPlug(spec *lxd_device.Specification,
 	}
 
 	return spec.AddTunnelEntry(workshop.Tunnel{ProxyEntry: entry})
+}
+
+// MountConnectedSlot installs the provider half of a capability service tunnel.
+// Ordinary host/workshop tunnels continue to be installed on their plug side.
+func (iface *tunnelInterface) MountConnectedSlot(spec *lxd_device.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) error {
+	if !differentTunnelRuntimes(plug, slot) {
+		return nil
+	}
+	return mountCapabilityTunnel(spec, plug, slot, true)
+}
+
+func differentTunnelRuntimes(plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) bool {
+	return plug.Ref().ProjectId != slot.Ref().ProjectId || plug.Ref().Workshop != slot.Ref().Workshop
+}
+
+func mountCapabilityTunnel(spec *lxd_device.Specification, plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot, provider bool) error {
+	plugRef, slotRef := plug.Ref(), slot.Ref()
+	plugCapability := sdk.IsCapabilityProjectID(plugRef.ProjectId)
+	slotCapability := sdk.IsCapabilityProjectID(slotRef.ProjectId)
+	if plugCapability == slotCapability {
+		return errors.New("cross-container tunnels require one capability and one workshop")
+	}
+	capabilityProject := plugRef.ProjectId
+	if slotCapability {
+		capabilityProject = slotRef.ProjectId
+	}
+	if capabilityProject != sdk.CapabilityProjectID(spec.User.Username) {
+		return fmt.Errorf("capability namespace does not belong to user %q", spec.User.Username)
+	}
+
+	var endpoint string
+	if err := plug.Attr("endpoint", &endpoint); err != nil {
+		return err
+	}
+	listen := parseEndpoint(endpoint)
+	if err := slot.Attr("endpoint", &endpoint); err != nil {
+		return err
+	}
+	connect := parseEndpoint(endpoint)
+	if listen.Protocol == "udp" || connect.Protocol == "udp" {
+		return errors.New("capability tunnels do not support datagram endpoints")
+	}
+	if err := inferPorts(&listen, &connect); err != nil {
+		return err
+	}
+	if err := checkListenPort(listen, workshop.WorkshopToHost); err != nil {
+		return err
+	}
+	if connect.Protocol == "tcp" {
+		host, port := parseAddress(connect.Address)
+		if port == "" || port == "0" {
+			return errors.New("capability tunnel provider must specify a nonzero port")
+		}
+		// A service may bind a wildcard, but its native proxy connects locally.
+		if host == "0.0.0.0" {
+			connect.Address = net.JoinHostPort("127.0.0.1", port)
+		} else if host == "::" {
+			connect.Address = net.JoinHostPort("::1", port)
+		}
+	}
+	if listen.Protocol == "tcp" {
+		host, _ := parseAddress(listen.Address)
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return errors.New("capability tunnel listeners must use a loopback address")
+		}
+	}
+	if err := expandProxyPath(&listen, &workshop.User); err != nil {
+		return err
+	}
+	if err := expandProxyPath(&connect, &workshop.User); err != nil {
+		return err
+	}
+
+	ref := interfaces.ConnRef{PlugRef: plugRef, SlotRef: slotRef}
+	socket := lxd_device.TunnelSocketPath(spec.User.Username, ref.ID())
+	relay := workshop.ProxyTarget{Address: socket, Protocol: "unix"}
+	entry := workshop.ProxyEntry{
+		Name:      filepath.Base(socket),
+		Listen:    listen,
+		Connect:   relay,
+		Direction: workshop.WorkshopToHost,
+	}
+	if provider {
+		entry.Listen = relay
+		entry.Connect = connect
+		entry.Direction = workshop.HostToWorkshop
+	}
+	return spec.AddTunnelEntry(workshop.Tunnel{ProxyEntry: entry, PrivateSocket: socket})
 }
 
 func checkProtocols(listen, connect string) error {

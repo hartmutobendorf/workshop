@@ -173,7 +173,6 @@ func (s *RepositorySuite) TestAllInterfaces(c *C) {
 
 	// The result is always sorted.
 	c.Assert(s.emptyRepo.AllInterfaces(), DeepEquals, []Interface{i1, i2, i3})
-
 }
 
 func (s *RepositorySuite) TestAddBackend(c *C) {
@@ -737,7 +736,8 @@ func (s *RepositorySuite) TestConnectFailsWhenSlotAndPlugAreIncompatible(c *C) {
 		Sdk: &sdk.Info{
 			ProjectId: s.projectId,
 			Workshop:  "ws",
-			Name:      "consumer"},
+			Name:      "consumer",
+		},
 		Name:      "plug",
 		Interface: "other-interface",
 	}
@@ -1335,7 +1335,8 @@ func (s *DisconnectSdkSuite) TestNotConnected(c *C) {
 func (s *DisconnectSdkSuite) TestOutgoingConnection(c *C) {
 	connRef := &ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-a"},
-		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2", Name: "iface-a"}}
+		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2", Name: "iface-a"},
+	}
 	_, err := s.repo.Connect(connRef, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 	// Disconnect s1 with which has an outgoing connection to s2
@@ -1348,7 +1349,8 @@ func (s *DisconnectSdkSuite) TestOutgoingConnection(c *C) {
 func (s *DisconnectSdkSuite) TestIncomingConnection(c *C) {
 	connRef := &ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2", Name: "iface-b"},
-		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-b"}}
+		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-b"},
+	}
 	_, err := s.repo.Connect(connRef, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 	// Disconnect s1 with which has an incoming connection from s2
@@ -1363,12 +1365,14 @@ func (s *DisconnectSdkSuite) TestCrossConnection(c *C) {
 	for _, sdkName := range []string{"s1", "s2"} {
 		connRef1 := &ConnRef{
 			PlugRef: sdk.PlugRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-a"},
-			SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2", Name: "iface-a"}}
+			SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2", Name: "iface-a"},
+		}
 		_, err := s.repo.Connect(connRef1, nil, nil, nil, nil, nil)
 		c.Assert(err, IsNil)
 		connRef2 := &ConnRef{
 			PlugRef: sdk.PlugRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2", Name: "iface-b"},
-			SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-b"}}
+			SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-b"},
+		}
 		_, err = s.repo.Connect(connRef2, nil, nil, nil, nil, nil)
 		c.Assert(err, IsNil)
 		affected, err := s.repo.DisconnectSdk("42424242", "ws", sdkName)
@@ -1381,7 +1385,8 @@ func (s *DisconnectSdkSuite) TestCrossConnection(c *C) {
 func (s *DisconnectSdkSuite) TestParallelInstances(c *C) {
 	_, err := s.repo.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-a"},
-		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2-instance", Name: "iface-a"}}, nil, nil, nil, nil, nil)
+		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2-instance", Name: "iface-a"},
+	}, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 	affected, err := s.repo.DisconnectSdk("42424242", "ws", "s1")
 	c.Assert(err, IsNil)
@@ -1390,7 +1395,8 @@ func (s *DisconnectSdkSuite) TestParallelInstances(c *C) {
 
 	_, err = s.repo.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s2-instance", Name: "iface-b"},
-		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-b"}}, nil, nil, nil, nil, nil)
+		SlotRef: sdk.SlotRef{ProjectId: "42424242", Workshop: "ws", Sdk: "s1", Name: "iface-b"},
+	}, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 	affected, err = s.repo.DisconnectSdk("42424242", "ws", "s1")
 	c.Assert(err, IsNil)
@@ -1505,7 +1511,8 @@ func (s *RepositorySuite) TestBeforeConnectValidation(c *C) {
 	policyCheck := func(plug *ConnectedPlug, slot *ConnectedSlot) (bool, error) { return true, nil }
 	conn, err := s.emptyRepo.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws-s1", Sdk: "s1", Name: "consumer"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws-s2", Sdk: "s2", Name: "producer"}}, nil, plugDynAttrs, nil, slotDynAttrs, policyCheck)
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws-s2", Sdk: "s2", Name: "producer"},
+	}, nil, plugDynAttrs, nil, slotDynAttrs, policyCheck)
 	c.Assert(err, IsNil)
 	c.Assert(conn, NotNil)
 
@@ -1542,7 +1549,8 @@ func (s *RepositorySuite) TestBeforeConnectValidationFailure(c *C) {
 
 	conn, err := s.emptyRepo.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws-s1", Sdk: "s1", Name: "consumer"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws-s2", Sdk: "s2", Name: "producer"}}, nil, plugDynAttrs, nil, slotDynAttrs, policyCheck)
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws-s2", Sdk: "s2", Name: "producer"},
+	}, nil, plugDynAttrs, nil, slotDynAttrs, policyCheck)
 	c.Assert(err, NotNil)
 	c.Assert(err, ErrorMatches, `cannot connect plug "ws-s1/s1:consumer": invalid plug`)
 	c.Assert(conn, IsNil)
@@ -1570,7 +1578,8 @@ func (s *RepositorySuite) TestBeforeConnectValidationPolicyCheckFailure(c *C) {
 
 	conn, err := s.emptyRepo.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws-s1", Sdk: "s1", Name: "consumer"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws-s2", Sdk: "s2", Name: "producer"}}, nil, plugDynAttrs, nil, slotDynAttrs, policyCheck)
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws-s2", Sdk: "s2", Name: "producer"},
+	}, nil, plugDynAttrs, nil, slotDynAttrs, policyCheck)
 	c.Assert(err, NotNil)
 	c.Assert(err, ErrorMatches, `policy check failed`)
 	c.Assert(conn, IsNil)
@@ -1595,14 +1604,16 @@ func (s *RepositorySuite) TestConnection(c *C) {
 
 	_, err = s.testRepo.Connection(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "a", Name: "b"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "producer", Name: "slot"}})
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "producer", Name: "slot"},
+	})
 	c.Assert(err, ErrorMatches, `"ws/a" SDK has no plug named "b"`)
 	e, _ := err.(*NoPlugOrSlotError)
 	c.Check(e, NotNil)
 
 	_, err = s.testRepo.Connection(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "consumer", Name: "plug"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "a", Name: "b"}})
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "a", Name: "b"},
+	})
 	c.Assert(err, ErrorMatches, `"ws/a" SDK has no slot named "b"`)
 	e, _ = err.(*NoPlugOrSlotError)
 	c.Check(e, NotNil)
@@ -1676,15 +1687,18 @@ plugs:
 	// Connect a few things for the tests below.
 	_, err := r.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s1", Name: "i1"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s2", Name: "i1"}}, nil, nil, nil, nil, nil)
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s2", Name: "i1"},
+	}, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 	_, err = r.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s1", Name: "i1"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s2", Name: "i1"}}, nil, nil, nil, nil, nil)
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s2", Name: "i1"},
+	}, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 	_, err = r.Connect(&ConnRef{
 		PlugRef: sdk.PlugRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "s1", Name: "i2"},
-		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "system", Name: "i2"}}, nil, nil, nil, nil, nil)
+		SlotRef: sdk.SlotRef{ProjectId: s.projectId, Workshop: "ws", Sdk: "system", Name: "i2"},
+	}, nil, nil, nil, nil, nil)
 	c.Assert(err, IsNil)
 
 	// Without any names or options we get the summary of all the interfaces.
@@ -1725,4 +1739,52 @@ plugs:
 		{Name: "i1", Summary: "i1 summary"},
 		{Name: "i2", Summary: "i2 summary"},
 	})
+}
+
+// TestRemoveCapabilityEndpointsDropsRuntimeScope checks that releasing both
+// endpoint directions removes the capability from SDK enumeration, leaves an
+// unrelated runtime intact, and permits a fresh instance with new attributes.
+func (s *RepositorySuite) TestRemoveCapabilityEndpointsDropsRuntimeScope(c *C) {
+	project := sdk.CapabilityProjectID("alice")
+	serviceYAML := `name: service
+base: ubuntu@24.04
+plugs:
+  upstream:
+    interface: interface
+    generation: old
+slots:
+  api:
+    interface: interface
+    generation: old
+`
+	service := sdk.MockInfo(c, serviceYAML, project, "github-readonly")
+	unrelated := sdk.MockInfo(c, consumerYaml, s.projectId, "unrelated")
+	c.Assert(s.testRepo.AddPlug(unrelated.Plugs["plug"]), IsNil)
+	c.Assert(s.testRepo.AddPlug(service.Plugs["upstream"]), IsNil)
+	c.Assert(s.testRepo.AddSlot(service.Slots["api"]), IsNil)
+	c.Assert(s.testRepo.RemovePlug(project, "github-readonly", "service", "upstream"), IsNil)
+	c.Assert(s.testRepo.RemoveSlot(project, "github-readonly", "service", "api"), IsNil)
+	c.Check(s.testRepo.AllSdks(), DeepEquals, []sdk.Ref{unrelated.Ref()})
+	_, err := s.testRepo.ResolveConnect(unrelated.ProjectId, unrelated.Workshop, unrelated.Name, "plug", project, "github-readonly", "service", "api")
+	c.Check(err, NotNil)
+	c.Check(s.testRepo.Plug(unrelated.ProjectId, unrelated.Workshop, unrelated.Name, "plug"), Equals, unrelated.Plugs["plug"])
+
+	fresh := sdk.MockInfo(c, `name: service
+base: ubuntu@24.04
+plugs:
+  upstream:
+    interface: interface
+    generation: new
+slots:
+  api:
+    interface: interface
+    generation: new
+`, project, "github-readonly")
+	c.Assert(s.testRepo.AddPlug(fresh.Plugs["upstream"]), IsNil)
+	c.Assert(s.testRepo.AddSlot(fresh.Slots["api"]), IsNil)
+	ref := NewConnRef(fresh.Plugs["upstream"], fresh.Slots["api"])
+	conn, err := s.testRepo.Connect(ref, nil, nil, nil, nil, nil)
+	c.Assert(err, IsNil)
+	c.Check(conn.Plug.StaticAttrs()["generation"], Equals, "new")
+	c.Check(conn.Slot.StaticAttrs()["generation"], Equals, "new")
 }

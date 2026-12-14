@@ -101,6 +101,19 @@ type ConnectCandidate struct {
 	Plug            *interfaces.ConnectedPlug
 	Slot            *interfaces.ConnectedSlot
 	BaseDeclaration *asserts.BaseDeclaration
+	// CapabilityRelationship is set only after the caller validates ownership
+	// and an applied or operation-local capability requirement. A reserved
+	// project namespace alone never authorizes a cross-runtime connection.
+	CapabilityRelationship bool
+}
+
+func (connc *ConnectCandidate) sameRuntimeOrCapability() bool {
+	plug, slot := connc.Plug.Sdk(), connc.Slot.Sdk()
+	if plug.ProjectId == slot.ProjectId && plug.Workshop == slot.Workshop {
+		return true
+	}
+	return connc.CapabilityRelationship && connc.Plug.Interface() == "tunnel" &&
+		(sdk.IsCapabilityProjectID(plug.ProjectId) != sdk.IsCapabilityProjectID(slot.ProjectId))
 }
 
 func nestedGet(which string, attrs interfaces.Attrer, path string) (any, error) {
@@ -118,6 +131,7 @@ func (connc *ConnectCandidate) PlugAttr(arg string) (any, error) {
 func (connc *ConnectCandidate) SlotAttr(arg string) (any, error) {
 	return nestedGet("slot", connc.Slot, arg)
 }
+
 func (connc *ConnectCandidate) checkPlugRule(kind string, rule *asserts.PlugRule) (interfaces.SideArity, error) {
 	context := ""
 	denyConst := rule.DenyConnection
@@ -184,6 +198,16 @@ func (connc *ConnectCandidate) Check() (interfaces.SideArity, error) {
 
 // CheckAutoConnect checks whether the connection is allowed to auto-connect.
 func (connc *ConnectCandidate) CheckAutoConnect() (interfaces.SideArity, error) {
+	if connc.CapabilityRelationship && connc.Plug.Interface() == "tunnel" && connc.sameRuntimeOrCapability() {
+		plug, slot := connc.Plug.Sdk(), connc.Slot.Sdk()
+		if plug.ProjectId != slot.ProjectId || plug.Workshop != slot.Workshop {
+			if explicit, _ := connc.Plug.Lookup("auto-explicit"); explicit == "true" {
+				// An explicit capability service link still passes manual
+				// interface policy. Secret auto-connection is unchanged.
+				return connc.Check()
+			}
+		}
+	}
 	arity, err := connc.check("auto-connection")
 	if err != nil {
 		return nil, err

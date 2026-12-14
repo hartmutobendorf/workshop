@@ -50,8 +50,7 @@ const (
 
 var workshopFs = sftpFs
 
-type Backend struct {
-}
+type Backend struct{}
 
 func (b *Backend) Initialize() error {
 	return nil
@@ -221,7 +220,7 @@ func prepareHostWorkshopMount(lfs *lazyFs, user *user.User, prev, mnt workshop.M
 			return err
 		}
 
-		if err := osutil.MkdirAllChown(mnt.What, 0755, uid, gid); err != nil {
+		if err := osutil.MkdirAllChown(mnt.What, 0o755, uid, gid); err != nil {
 			return err
 		}
 		// Only change permissions for mounted directory, and ignore umask.
@@ -360,7 +359,7 @@ func readMountProfile(fs fsutil.Fs) (*osutil.MountProfile, []byte, error) {
 }
 
 func writeMountProfile(fs fsutil.Fs, mounts io.WriterTo) error {
-	return fs.AtomicWriteTo(mounts, "/etc/fstab", 0644)
+	return fs.AtomicWriteTo(mounts, "/etc/fstab", 0o644)
 }
 
 func runCommand(conn lxd.InstanceServer, pid, w string, cmd []string) error {
@@ -430,7 +429,7 @@ func setupSshAgent(lfs *lazyFs, prev, next *workshop.SshAgent) error {
 	}
 
 	envVars := map[string]string{"SSH_AUTH_SOCK": next.Listen.Address}
-	return fs.AtomicWriteTo(envScript(envVars), script, 0644)
+	return fs.AtomicWriteTo(envScript(envVars), script, 0o644)
 }
 
 func removeSshAgent(lfs *lazyFs, prev *workshop.SshAgent) error {
@@ -468,7 +467,7 @@ func setupDesktop(conn lxd.InstanceServer, lfs *lazyFs, user *user.User, env map
 	}
 
 	envVars := desktopEnvironment(user, env, *next)
-	if err := fs.AtomicWriteTo(envScript(envVars), script, 0644); err != nil {
+	if err := fs.AtomicWriteTo(envScript(envVars), script, 0o644); err != nil {
 		return err
 	}
 
@@ -611,7 +610,7 @@ Wants=watch-xauthority.path
 // restarted. To restart the path unit on reboots (without starting it now),
 // we manually create a symlink to it in multi-user.target.wants/.
 func setupXauthority(conn lxd.InstanceServer, fs fsutil.Fs, pid, w string) error {
-	if err := fs.MkdirAll(filepath.Join(unitDir, "multi-user.target.wants"), 0755); err != nil {
+	if err := fs.MkdirAll(filepath.Join(unitDir, "multi-user.target.wants"), 0o755); err != nil {
 		return err
 	}
 	if err := createUnit(fs, watchXauthorityService, "watch-xauthority.service"); err != nil {
@@ -623,7 +622,7 @@ func setupXauthority(conn lxd.InstanceServer, fs fsutil.Fs, pid, w string) error
 	if err := installUnit(fs, "watch-xauthority.path", "multi-user.target"); err != nil {
 		return err
 	}
-	if err := fs.MkdirAll(filepath.Join(unitDir, "var-lib-workshop-run-Xauthority.mount.d"), 0755); err != nil {
+	if err := fs.MkdirAll(filepath.Join(unitDir, "var-lib-workshop-run-Xauthority.mount.d"), 0o755); err != nil {
 		return err
 	}
 	override := filepath.Join("var-lib-workshop-run-Xauthority.mount.d", "watch-xauthority.conf")
@@ -670,7 +669,7 @@ func removeXauthority(conn lxd.InstanceServer, fs fsutil.Fs, pid, w string) erro
 }
 
 func createUnit(fs fsutil.Fs, content, path string) error {
-	return fs.AtomicWriteTo(strings.NewReader(content), filepath.Join(unitDir, path), 0644)
+	return fs.AtomicWriteTo(strings.NewReader(content), filepath.Join(unitDir, path), 0o644)
 }
 
 func removeUnit(fs fsutil.Fs, path string) error {
@@ -826,7 +825,6 @@ func cleanupProfile(conn lxd.InstanceServer, sdkRef sdk.Ref) error {
 	if err != nil {
 		return err
 	}
-
 	lfs := &lazyFs{conn: conn, pid: sdkRef.ProjectId, w: sdkRef.Workshop}
 	defer lfs.Close()
 
@@ -844,6 +842,7 @@ func (b *Backend) Setup(ctx context.Context, sdkRef sdk.Ref, repo *interfaces.Re
 	}
 	spec := s.(*Specification)
 
+	ctx = context.WithValue(ctx, workshop.ContextProjectId, sdkRef.ProjectId)
 	conn, err := lxdbackend.ConnectLxd(ctx)
 	if err != nil {
 		return err
@@ -876,6 +875,9 @@ func (b *Backend) Setup(ctx context.Context, sdkRef sdk.Ref, repo *interfaces.Re
 		if err != nil {
 			return err
 		}
+	}
+	if err := prepareTunnelSockets(spec.Profile.Tunnels); err != nil {
+		return err
 	}
 
 	rev, err := setupProfile(conn, spec.User, spec.Environment, sdkRef, prev, spec.Profile)
@@ -934,6 +936,7 @@ func (b *Backend) Setup(ctx context.Context, sdkRef sdk.Ref, repo *interfaces.Re
 //
 // This method should be called after removing a sdk.
 func (b *Backend) Remove(ctx context.Context, sdkRef sdk.Ref) error {
+	ctx = context.WithValue(ctx, workshop.ContextProjectId, sdkRef.ProjectId)
 	conn, err := lxdbackend.ConnectLxd(ctx)
 	if err != nil {
 		return err

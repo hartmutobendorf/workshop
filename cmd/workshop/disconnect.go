@@ -17,7 +17,6 @@ package main
 import (
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -31,7 +30,7 @@ type CmdDisconnect struct {
 }
 
 func (c *CmdDisconnect) Command() *cobra.Command {
-	var cmd = &cobra.Command{
+	cmd := &cobra.Command{
 		Use:     "disconnect <WORKSHOP>/<SDK>:<PLUG OR SLOT> [<WORKSHOP>/<SDK>]:[<SLOT>]",
 		Args:    cobra.RangeArgs(1, 2),
 		Short:   "Disconnect a plug or a slot",
@@ -48,6 +47,9 @@ This command disconnects a plug from its slot, or a slot from all its plugs.
 - If the second argument only names the workshop and SDK, the target is
   <WORKSHOP>/<SDK>:<INTERFACE>;
   <INTERFACE> is the interface in the plug's definition.
+
+- Capability endpoints use capability/<NAME>/<SDK>:<PLUG OR SLOT>.
+  A :<SLOT> target stays inside the first endpoint's capability.
 
 
   Notes:
@@ -90,36 +92,13 @@ func (c *CmdDisconnect) Run(cmd *cobra.Command, av []string) error {
 		return err
 	}
 
-	project, err := cli.Project(c.root.project())
+	plugRef, slotRef, err := connectionEndpoints(cli, c.root, av, false)
 	if err != nil {
 		return err
 	}
 
-	plugRef, err := client.ParseShortPlugRef(av[0])
-	if err != nil {
-		return err
-	}
-	plugRef.ProjectId = project.Id
-
-	slotRef := &client.SlotRef{}
-	if len(av) > 1 {
-		// check if the second arg is a short version of the host-provided slot reference
-		if strings.HasPrefix(av[1], ":") {
-			slotRef.Workshop = plugRef.Workshop
-			slotRef.Sdk = "system"
-			slotRef.Name = av[1][1:]
-		} else {
-			slotRef, err = client.ParseShortSlotRef(av[1])
-			if err != nil {
-				return err
-			}
-		}
-		slotRef.ProjectId = plugRef.ProjectId
-	}
-
-	var opts = client.DisconnectOptions{Forget: c.forget}
-	changeId, err := cli.Disconnect(plugRef.ProjectId, plugRef.Workshop, plugRef.Sdk, plugRef.Name,
-		slotRef.ProjectId, slotRef.Workshop, slotRef.Sdk, slotRef.Name, &opts)
+	opts := client.DisconnectOptions{Forget: c.forget}
+	changeId, err := cli.Disconnect(*plugRef, *slotRef, &opts)
 	if err != nil {
 		return err
 	}
@@ -141,13 +120,13 @@ func (c *CmdDisconnect) complete(cmd *cobra.Command, args []string, toComplete s
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
-	project, err := cli.Project(c.root.project())
+	opts, err := connectionCompletionScope(cli, c.root, args, toComplete)
 	if err != nil {
 		cobra.CompDebugln(err.Error(), false)
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
-	connections, err := cli.Connections(&client.ConnectionOptions{ProjectId: project.Id, All: true})
+	connections, err := cli.Connections(opts)
 	if err != nil {
 		cobra.CompDebugln(err.Error(), false)
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -157,7 +136,7 @@ func (c *CmdDisconnect) complete(cmd *cobra.Command, args []string, toComplete s
 	connectedPlugs := make(map[string]client.Plug)
 	for _, plug := range connections.Plugs {
 		if len(plug.Connections) > 0 {
-			ref := endpoint(plug.Workshop, plug.Sdk, plug.Name)
+			ref := plug.Ref().String()
 			connectedPlugs[ref] = plug
 		}
 	}
@@ -170,7 +149,7 @@ func (c *CmdDisconnect) complete(cmd *cobra.Command, args []string, toComplete s
 	case 1:
 		if plug, ok := connectedPlugs[args[0]]; ok {
 			for _, slot := range plug.Connections {
-				completion = append(completion, endpoint(slot.Workshop, slot.Sdk, slot.Name))
+				completion = append(completion, slot.String())
 			}
 		}
 	}

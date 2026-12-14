@@ -24,6 +24,7 @@ import (
 	"github.com/canonical/workshop/internal/logger"
 	"github.com/canonical/workshop/internal/overlord/hookstate"
 	"github.com/canonical/workshop/internal/overlord/hookstate/ctlcmd"
+	"github.com/canonical/workshop/internal/sdk"
 	"github.com/canonical/workshop/internal/workshop"
 )
 
@@ -116,7 +117,7 @@ func workshopctlHookContext(
 	contextID string,
 ) (*hookstate.Context, Response) {
 	if contextID != "" {
-		return workshopctlHookContextFromContextID(c, contextID)
+		return workshopctlHookContextFromContextID(c, r, contextID)
 	}
 	return workshopctlHookContextFromInstanceID(c, r)
 }
@@ -127,11 +128,27 @@ func workshopctlHookContext(
 // authentication.
 func workshopctlHookContextFromContextID(
 	c *Command,
+	r *http.Request,
 	contextID string,
 ) (*hookstate.Context, Response) {
 	hookContext, err := c.d.overlord.HookManager().Context(contextID)
 	if err != nil {
 		return nil, statusBadRequest("invalid workshop cookie")
+	}
+	identity, err := hookContext.WorkshopIdentity()
+	if err != nil {
+		return nil, statusInternalError("cannot resolve workshop cookie identity")
+	}
+	if sdk.IsCapabilityProjectID(identity.Project.ProjectId) {
+		instanceID, _ := r.Context().Value(workshop.ContextWorkshopInstanceID).(string)
+		resolved, err := c.d.overlord.WorkshopManager().ResolveWorkshopInstanceID(r.Context(), instanceID)
+		if err != nil {
+			logger.Noticef("Cannot validate capability runtime identity: %v", err)
+			return nil, statusInternalError("cannot validate capability runtime identity")
+		}
+		if resolved == nil || resolved.User != identity.User || resolved.Project.ProjectId != identity.Project.ProjectId || resolved.Workshop != identity.Workshop {
+			return nil, statusForbidden("invalid capability runtime identity")
+		}
 	}
 	return hookContext, nil
 }

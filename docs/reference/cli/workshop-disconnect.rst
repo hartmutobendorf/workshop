@@ -29,6 +29,9 @@ This command disconnects a plug from its slot, or a slot from all its plugs.
   <WORKSHOP>/<SDK>:<INTERFACE>;
   <INTERFACE> is the interface in the plug's definition.
 
+- Capability endpoints use capability/<NAME>/<SDK>:<PLUG OR SLOT>.
+  A :<SLOT> target stays inside the first endpoint's capability.
+
 
   Notes:
 

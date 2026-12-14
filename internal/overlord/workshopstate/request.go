@@ -47,17 +47,23 @@ const (
 )
 
 func (w *WorkshopManager) LaunchMany(ctx context.Context, project workshop.Project, manifests []Manifest) ([]*state.TaskSet, error) {
-	tasksets := make([]*state.TaskSet, 0, len(manifests))
-	for _, manifest := range manifests {
+	transaction, err := w.planCapabilityTransaction(ctx, project, nil, manifests, "launch")
+	if err != nil {
+		return nil, err
+	}
+	intact := make([]int, len(manifests))
+	for i, manifest := range manifests {
 		snapshot, err := w.bestSnapshot(ctx, manifest)
 		if err != nil {
 			return nil, err
 		}
-
-		tasks := launch(w.state, project, manifest, len(snapshot.Sdks))
-		tasksets = append(tasksets, tasks)
+		intact[i] = len(snapshot.Sdks)
 	}
-	return tasksets, nil
+	tasksets := make([]*state.TaskSet, 0, len(manifests))
+	for i, manifest := range manifests {
+		tasksets = append(tasksets, launch(w.state, project, manifest, intact[i]))
+	}
+	return w.reconcileCapabilityTasks(ctx, project, nil, manifests, transaction, tasksets, "launch", conflict.RefreshUpdate)
 }
 
 func retrieveBase(st *state.State, image workshop.BaseImage) *state.Task {
@@ -217,7 +223,12 @@ func launch(st *state.State, project workshop.Project, manifest Manifest, intact
 	start := startWorkshop(st, manifest.File.Name)
 	addTaskSet(start)
 
-	install := installSdks(st, newSdks)
+	var install *state.TaskSet
+	if sdk.IsCapabilityProjectID(project.ProjectId) {
+		install = capabilityInstallSdks(st, newSdks)
+	} else {
+		install = installSdks(st, newSdks)
+	}
 	addTaskSet(install)
 
 	expand := expandWorkshopDisk(st, manifest.File)
@@ -226,14 +237,18 @@ func launch(st *state.State, project workshop.Project, manifest Manifest, intact
 	configureTimezone := st.NewTask("configure-timezone", fmt.Sprintf("Configure %q workshop timezone", manifest.File.Name))
 	addTaskSet(state.NewTaskSet(configureTimezone))
 
-	mountProject := st.NewTask("mount-project", fmt.Sprintf("Mount project directory %q", project.Path))
-	addTaskSet(state.NewTaskSet(mountProject))
+	if !sdk.IsCapabilityProjectID(project.ProjectId) {
+		mountProject := st.NewTask("mount-project", fmt.Sprintf("Mount project directory %q", project.Path))
+		addTaskSet(state.NewTaskSet(mountProject))
+	}
 
 	connect := autoconnectSdks(st, manifest.File.Name, manifest.Sdks)
 	addTaskSet(connect)
 
-	setupProject := runHooks(st, manifest.Sdks, 0, hookstate.SetupProject)
-	addTaskSet(setupProject)
+	if !sdk.IsCapabilityProjectID(project.ProjectId) {
+		setupProject := runHooks(st, manifest.Sdks, 0, hookstate.SetupProject)
+		addTaskSet(setupProject)
+	}
 
 	checkHealth := runHooks(st, manifest.Sdks, checkHealthTimeout, hookstate.CheckHealth)
 	addTaskSet(checkHealth)
@@ -247,17 +262,26 @@ func launch(st *state.State, project workshop.Project, manifest Manifest, intact
 }
 
 func (w *WorkshopManager) RefreshMany(ctx context.Context, project workshop.Project, current, latest []Manifest, option conflict.RefreshOption) ([]*state.TaskSet, error) {
-	tasksets := make([]*state.TaskSet, 0, len(latest))
-
+	transaction, err := w.planCapabilityTransaction(ctx, project, current, latest, "refresh")
+	if err != nil {
+		return nil, err
+	}
+	intact := make([]int, len(latest))
 	for i := range latest {
+		intact[i] = -1
+		if option != conflict.RefreshRestore && !hasUpdates(current[i], latest[i]) {
+			continue
+		}
 		snapshot, err := w.bestSnapshot(ctx, latest[i])
 		if err != nil {
 			return nil, err
 		}
-
-		if option == conflict.RefreshRestore || hasUpdates(current[i], latest[i]) {
-			tasks := refresh(w.state, project, current[i], latest[i], len(snapshot.Sdks), option)
-			tasksets = append(tasksets, tasks)
+		intact[i] = len(snapshot.Sdks)
+	}
+	tasksets := make([]*state.TaskSet, 0, len(latest))
+	for i, count := range intact {
+		if count >= 0 {
+			tasksets = append(tasksets, refresh(w.state, project, current[i], latest[i], count, option))
 		}
 	}
 
@@ -286,7 +310,7 @@ func (w *WorkshopManager) RefreshMany(ctx context.Context, project workshop.Proj
 		}
 	}
 
-	return tasksets, nil
+	return w.reconcileCapabilityTasks(ctx, project, current, latest, transaction, tasksets, "refresh", option)
 }
 
 func (w *WorkshopManager) bestSnapshot(ctx context.Context, manifest Manifest) (*workshop.Snapshot, error) {
@@ -322,22 +346,40 @@ func hasUpdates(current, latest Manifest) bool {
 		}
 	}
 
-	if len(current.File.Connections) != len(latest.File.Connections) {
-		return true
-	}
-	seen := make([]bool, len(latest.File.Connections))
-out:
-	for _, conn := range current.File.Connections {
-		for i, other := range latest.File.Connections {
-			if !seen[i] && conn == other {
-				seen[i] = true
-				continue out
+	return !sameConnections(current.File.Connections, latest.File.Connections, false)
+}
+
+// sameConnections compares the selected connection declarations without
+// treating their order as a change. Capability service links are reconciled
+// independently of SDK payloads and ordinary workshop connections.
+func sameConnections(current, latest []workshop.Connection, capabilities bool) bool {
+	count := 0
+	for _, conn := range current {
+		if (conn.PlugRef.Capability != "" || conn.SlotRef.Capability != "") != capabilities {
+			continue
+		}
+		count++
+		balance := 0
+		for _, other := range current {
+			if conn == other {
+				balance++
 			}
 		}
-		return true
+		for _, other := range latest {
+			if conn == other {
+				balance--
+			}
+		}
+		if balance != 0 {
+			return false
+		}
 	}
-
-	return false
+	for _, conn := range latest {
+		if (conn.PlugRef.Capability != "" || conn.SlotRef.Capability != "") == capabilities {
+			count--
+		}
+	}
+	return count == 0
 }
 
 // Determine workshop-specific adjustments for the given SDK. Currently this is
@@ -595,9 +637,10 @@ func runHooks(st *state.State, installed []sdk.Setup, timeout time.Duration, hoo
 }
 
 func (w *WorkshopManager) StartMany(ctx context.Context, names []string, projectId string) ([]*state.TaskSet, error) {
-	var allowedHealthStatus = []healthstate.Status{
+	allowedHealthStatus := []healthstate.Status{
 		healthstate.StoppedStatus,
 	}
+	manifests := make([]Manifest, 0, len(names))
 
 	for _, name := range names {
 		wp, err := w.Workshop(ctx, name, projectId)
@@ -612,6 +655,7 @@ func (w *WorkshopManager) StartMany(ctx context.Context, names []string, project
 		if w.FormatRevision().N >= 11 && wp.Format.N < 11 {
 			return nil, fmt.Errorf("cannot start %q: workshop too old: use %q and %q to update it", name, "workshop remove "+name, "workshop launch "+name)
 		}
+		manifests = append(manifests, Manifest{File: wp.File})
 	}
 
 	project, err := w.Project(ctx, projectId)
@@ -619,7 +663,11 @@ func (w *WorkshopManager) StartMany(ctx context.Context, names []string, project
 		return nil, err
 	}
 
-	return startMany(w.state, names, project), nil
+	transaction, err := w.planCapabilityTransaction(ctx, project, manifests, nil, "start")
+	if err != nil {
+		return nil, err
+	}
+	return w.reconcileCapabilityTasks(ctx, project, manifests, nil, transaction, startMany(w.state, names, project), "start", conflict.RefreshUpdate)
 }
 
 func startMany(st *state.State, names []string, project workshop.Project) []*state.TaskSet {
@@ -637,10 +685,12 @@ func startMany(st *state.State, names []string, project workshop.Project) []*sta
 }
 
 func (w *WorkshopManager) StopMany(ctx context.Context, names []string, projectId string) ([]*state.TaskSet, error) {
-	var allowedHealthStatus = []healthstate.Status{
+	allowedHealthStatus := []healthstate.Status{
 		healthstate.ReadyStatus,
 		healthstate.StoppedStatus,
 	}
+	manifests := make([]Manifest, 0, len(names))
+	runningNames := make([]string, 0, len(names))
 
 	for _, name := range names {
 		wp, err := w.Workshop(ctx, name, projectId)
@@ -651,6 +701,10 @@ func (w *WorkshopManager) StopMany(ctx context.Context, names []string, projectI
 		if err = healthstate.CheckWorkshopHealth(w.state, wp, allowedHealthStatus); err != nil {
 			return nil, fmt.Errorf("cannot stop %q: %w", name, err)
 		}
+		manifests = append(manifests, Manifest{File: wp.File})
+		if wp.Running {
+			runningNames = append(runningNames, name)
+		}
 	}
 
 	project, err := w.Project(ctx, projectId)
@@ -658,7 +712,15 @@ func (w *WorkshopManager) StopMany(ctx context.Context, names []string, projectI
 		return nil, err
 	}
 
-	return stopMany(w.state, names, project), nil
+	transaction, err := w.planCapabilityTransaction(ctx, project, manifests, nil, "stop")
+	if err != nil {
+		return nil, err
+	}
+	if len(transaction.Previous) > 0 {
+		// Undo must not start a consumer that was already stopped.
+		names = runningNames
+	}
+	return w.reconcileCapabilityTasks(ctx, project, manifests, nil, transaction, stopMany(w.state, names, project), "stop", conflict.RefreshUpdate)
 }
 
 func stopMany(st *state.State, names []string, project workshop.Project) []*state.TaskSet {
@@ -734,6 +796,10 @@ func (w *WorkshopManager) Exec(ctx context.Context, name, projectId string, args
 }
 
 func (w *WorkshopManager) RemoveMany(ctx context.Context, project workshop.Project, stashed, current []Manifest, running map[string]bool) ([]*state.TaskSet, error) {
+	transaction, err := w.planCapabilityTransaction(ctx, project, current, nil, "remove")
+	if err != nil {
+		return nil, err
+	}
 	hasStash := make(map[string]bool, len(stashed))
 	for _, s := range stashed {
 		hasStash[s.File.Name] = true
@@ -744,7 +810,7 @@ func (w *WorkshopManager) RemoveMany(ctx context.Context, project workshop.Proje
 		remove := remove(w.state, m, hasStash[m.File.Name], running[m.File.Name], project)
 		taskset = append(taskset, remove)
 	}
-	return taskset, nil
+	return w.reconcileCapabilityTasks(ctx, project, current, nil, transaction, taskset, "remove", conflict.RefreshUpdate)
 }
 
 func remove(st *state.State, manifest Manifest, hasStash, running bool, project workshop.Project) *state.TaskSet {

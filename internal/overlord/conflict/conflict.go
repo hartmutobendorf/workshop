@@ -115,6 +115,23 @@ func (e *ChangeConflictError) Error() string {
 func checkWorkshop(task *state.Task, projectId, workshop string) (bool, error) {
 	chg := task.Change()
 
+	if task.Has("capability-consumers") {
+		// Decode the persisted identity shape without importing workshop, whose
+		// capability ownership helpers already depend on this package.
+		var consumers []struct {
+			ProjectID string `json:"project-id"`
+			Workshop  string `json:"workshop"`
+		}
+		if err := task.Get("capability-consumers", &consumers); err != nil {
+			return false, err
+		}
+		for _, consumer := range consumers {
+			if consumer.ProjectID == projectId && consumer.Workshop == workshop {
+				return true, nil
+			}
+		}
+	}
+
 	if task.Kind() == "disconnect" {
 		// disconnect can affect more then one workshop
 		var plugRef sdk.PlugRef

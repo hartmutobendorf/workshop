@@ -162,8 +162,32 @@ func (s *Specification) AddMountEntry(dev workshop.Mount) error {
 // bind denotes where the port is open (can be: instance, host)
 
 func (s *Specification) AddTunnelEntry(tunnel workshop.Tunnel) error {
+	if tunnel.PrivateSocket != "" {
+		if err := validatePrivateTunnel(tunnel); err != nil {
+			return err
+		}
+	}
 	s.Profile.Tunnels = append(s.Profile.Tunnels, tunnel)
 	s.addProxyEntry(&tunnel.ProxyEntry, "tunnel")
+	if tunnel.PrivateSocket != "" {
+		name := lxdbackend.DeviceName(s.Profile.Sdk, tunnel.Name)
+		data, err := json.Marshal(tunnel)
+		if err != nil {
+			return err
+		}
+		s.config[lxdbackend.DeviceConfigKey(name)] = string(data)
+		// Only generated, connection-scoped host paths retain root access.
+		// Ordinary host-facing proxies still drop to the authenticated user.
+		s.devices[name]["security.uid"] = "0"
+		s.devices[name]["security.gid"] = "0"
+		if tunnel.Direction == workshop.HostToWorkshop {
+			s.devices[name]["uid"] = "0"
+			s.devices[name]["gid"] = "0"
+		}
+		if tunnel.Listen.Protocol == "unix" && !strings.HasPrefix(tunnel.Listen.Address, "@") {
+			s.devices[name]["mode"] = "0600"
+		}
+	}
 	return nil
 }
 

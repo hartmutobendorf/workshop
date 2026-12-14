@@ -35,6 +35,12 @@ func (e ErrAlreadyConnected) Error() string {
 
 // Connect returns a set of tasks for connecting an interface.
 func Connect(st *state.State, plugW *workshop.Workshop, slotW *workshop.Workshop, connRef *interfaces.ConnRef) (*state.TaskSet, error) {
+	if _, err := capabilityRelationship(st, plugW.User, plugW, slotW, nil); err != nil {
+		return nil, err
+	}
+	if err := checkCapabilityConflicts(st, plugW.User, connRef, ""); err != nil {
+		return nil, err
+	}
 	allowed := []healthstate.Status{healthstate.ReadyStatus, healthstate.WaitingStatus, healthstate.StoppedStatus}
 	if err := healthstate.CheckWorkshopHealth(st, plugW, allowed); err != nil {
 		return nil, fmt.Errorf("cannot connect %q: %w", connRef.PlugRef.ShortRef(), err)
@@ -85,6 +91,7 @@ func Connect(st *state.State, plugW *workshop.Workshop, slotW *workshop.Workshop
 		ts.AddTask(slave)
 	}
 
+	annotateCapabilityConnections(ts, plugW.User, connRef)
 	return ts, nil
 }
 
@@ -108,7 +115,7 @@ func maybeAddDisconnect(st *state.State, ts *state.TaskSet, conn interfaces.Conn
 
 func disconnect(st *state.State, plugW *workshop.Workshop, conn *interfaces.ConnRef, forget bool, seen map[interfaces.ConnRef]bool) (*state.TaskSet, error) {
 	master, affected := MaybeBound(plugW, conn.PlugRef)
-	var ts = state.NewTaskSet()
+	ts := state.NewTaskSet()
 
 	cref := interfaces.ConnRef{PlugRef: master, SlotRef: conn.SlotRef}
 	maybeAddDisconnect(st, ts, cref, forget, seen)
@@ -122,6 +129,9 @@ func disconnect(st *state.State, plugW *workshop.Workshop, conn *interfaces.Conn
 
 // Disconnect returns a set of tasks for disconnecting an interface.
 func Disconnect(st *state.State, plugW *workshop.Workshop, slotW *workshop.Workshop, conn *interfaces.ConnRef, forget bool, seen map[interfaces.ConnRef]bool) (*state.TaskSet, error) {
+	if err := checkCapabilityConflicts(st, plugW.User, conn, ""); err != nil {
+		return nil, err
+	}
 	allowed := []healthstate.Status{healthstate.ReadyStatus, healthstate.WaitingStatus, healthstate.StoppedStatus}
 	if err := healthstate.CheckWorkshopHealth(st, plugW, allowed); err != nil {
 		return nil, fmt.Errorf("cannot disconnect %q: %w", conn.PlugRef.ShortRef(), err)
@@ -130,5 +140,10 @@ func Disconnect(st *state.State, plugW *workshop.Workshop, slotW *workshop.Works
 		return nil, fmt.Errorf("cannot disconnect %q: %w", conn.SlotRef.ShortRef(), err)
 	}
 
-	return disconnect(st, plugW, conn, forget, seen)
+	tasks, err := disconnect(st, plugW, conn, forget, seen)
+	if err != nil {
+		return nil, err
+	}
+	annotateCapabilityConnections(tasks, plugW.User, conn)
+	return tasks, nil
 }

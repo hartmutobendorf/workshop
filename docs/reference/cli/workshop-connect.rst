@@ -34,6 +34,10 @@ that is specified as the second argument or deduced from the context.
 - If the target slot is compatible with the plug, the command attempts
   to connect them and returns the result.
 
+- Capability endpoints use capability/<NAME>/<SDK>:<PLUG OR SLOT>.
+  An omitted target or a :<SLOT> target stays inside that capability.
+  Cross-container service connections require a declared capability relationship.
+
 
   Notes:
 

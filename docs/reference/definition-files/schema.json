@@ -16,11 +16,12 @@
       "type": "string",
       "description": "Base operating system image for the workshop. Must be one of the supported Ubuntu releases. SDKs with a declared base must match the workshop base; SDKs without a base are accepted on any workshop.",
       "enum": [
+        "ubuntu@20.04",
         "ubuntu@22.04",
         "ubuntu@24.04",
         "ubuntu@26.04"
       ],
-      "errorMessage": "The base must be one of the supported values: ubuntu@22.04, ubuntu@24.04, ubuntu@26.04."
+      "errorMessage": "The base must be one of the supported values: ubuntu@20.04, ubuntu@22.04, ubuntu@24.04, ubuntu@26.04."
     },
     "runtime": {
       "type": "string",
@@ -142,29 +143,105 @@
         "additionalProperties": false
       }
     },
+    "capabilities": {
+      "type": "array",
+      "description": "Named service containers shared explicitly by the current host user's applied workshop definitions. Names must be unique. Each capability has its own explicit base, SDKs and local connections; it does not inherit the consumer's project mount, SDKs, actions or resource settings.",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "$ref": "#/properties/name",
+            "description": "Explicit capability name, unique within this definition and shared across this host user's projects only when their normalized recipes agree."
+          },
+          "base": {
+            "$ref": "#/properties/base",
+            "description": "Required capability base; never inherited from the consumer."
+          },
+          "sdks": {
+            "$ref": "#/properties/sdks",
+            "description": "Capability-local SDK requirements. At least one regular SDK is required. The system SDK is implicit and may be listed to add secret selectors. The sketch SDK is not supported.",
+            "minItems": 1,
+            "contains": {
+              "properties": {
+                "name": {
+                  "not": {"const": "system"}
+                }
+              },
+              "required": ["name"]
+            },
+            "items": {
+              "properties": {
+                "name": {
+                  "not": {
+                    "enum": ["sketch", "try-sketch", "project-sketch", "try-system", "project-system"]
+                  }
+                },
+                "plugs": {
+                  "additionalProperties": {
+                    "properties": {
+                      "bind": {
+                        "not": {"pattern": "^sketch:"}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "connections": {
+            "type": "array",
+            "description": "Connections within this capability only, using local <sdk>:<endpoint> references. Secret connections remain subject to the interface's denial of automatic authorization.",
+            "items": {
+              "$ref": "#/properties/connections/items",
+              "properties": {
+                "plug": {"$ref": "#/$defs/capabilityLocalEndpoint"},
+                "slot": {"$ref": "#/$defs/capabilityLocalEndpoint"}
+              }
+            }
+          }
+        },
+        "required": ["name", "base", "sdks"],
+        "additionalProperties": false,
+        "errorMessage": {
+          "required": {
+            "name": "Each capability must specify a name.",
+            "base": "Each capability must specify its own base.",
+            "sdks": "Each capability must specify at least one regular SDK."
+          }
+        }
+      }
+    },
     "connections": {
       "type": "array",
-      "description": "Explicit connections from plugs to slots, applied on top of auto-connection. Both endpoints must reference an SDK that is present in the workshop or is implicit (system, sketch), and must share the same interface. A plug that is bound elsewhere cannot also appear here.",
+      "description": "Explicit connections from plugs to slots, applied on top of auto-connection and subject to interface policy. Local endpoints must reference a present or implicit SDK. A capability endpoint must name a declared capability and one of its SDKs (or its implicit system SDK); its other endpoint must be local to the consumer. Both endpoints must share an interface, and a bound plug cannot also appear here.",
       "items": {
         "type": "object",
         "properties": {
           "plug": {
             "type": "string",
-            "description": "Plug reference in the form <sdk>:<plug>. The <sdk> portion may be empty (for example, :ssh-agent) to refer to the system SDK.",
-            "pattern": "^(([a-z0-9]-?)*[a-z](-?[a-z0-9])*)?:[a-z](-?[a-z0-9])*$",
-            "errorMessage": "Plug reference must follow the pattern <sdk>:<plug> (the <sdk> portion may be empty for the system SDK)."
+            "description": "Local <sdk>:<plug> reference, with an empty SDK selecting system, or capability/<name>/<sdk>:<plug> selecting a declared capability's endpoint. Capability SDK names are unprefixed endpoint identities, even for try- or project- sources.",
+            "pattern": "^(?:capability/(?=[^/]{1,40}/)[a-z](?:-?[a-z0-9])*/(?=[^:]{1,40}:)(?!sketch:|agent:|try-|project-)(?:[a-z0-9]-?)*[a-z](?:-?[a-z0-9])*|(([a-z0-9]-?)*[a-z](-?[a-z0-9])*)?):[a-z](-?[a-z0-9])*$",
+            "errorMessage": "Plug reference must follow <sdk>:<plug> or capability/<name>/<sdk>:<plug>."
           },
           "slot": {
             "type": "string",
-            "description": "Slot reference in the form <sdk>:<slot>. The <sdk> portion may be empty (for example, :ssh-agent) to refer to the system SDK.",
-            "pattern": "^(([a-z0-9]-?)*[a-z](-?[a-z0-9])*)?:[a-z](-?[a-z0-9])*$",
-            "errorMessage": "Slot reference must follow the pattern <sdk>:<slot> (the <sdk> portion may be empty for the system SDK)."
+            "description": "Local <sdk>:<slot> reference, with an empty SDK selecting system, or capability/<name>/<sdk>:<slot> selecting a declared capability's endpoint.",
+            "pattern": "^(?:capability/(?=[^/]{1,40}/)[a-z](?:-?[a-z0-9])*/(?=[^:]{1,40}:)(?!sketch:|agent:|try-|project-)(?:[a-z0-9]-?)*[a-z](?:-?[a-z0-9])*|(([a-z0-9]-?)*[a-z](-?[a-z0-9])*)?):[a-z](-?[a-z0-9])*$",
+            "errorMessage": "Slot reference must follow <sdk>:<slot> or capability/<name>/<sdk>:<slot>."
           }
         },
         "required": [
           "plug",
           "slot"
         ],
+        "not": {
+          "properties": {
+            "plug": {"pattern": "^capability/"},
+            "slot": {"pattern": "^capability/"}
+          },
+          "required": ["plug", "slot"]
+        },
         "errorMessage": {
           "required": {
             "plug": "Each connection must specify a plug.",
@@ -185,6 +262,13 @@
       },
       "additionalProperties": false,
       "errorMessage": "Action names must start with a lowercase letter and contain only lowercase letters, digits, and hyphens between them."
+    }
+  },
+  "$defs": {
+    "capabilityLocalEndpoint": {
+      "type": "string",
+      "description": "Capability-local SDK endpoint; system is implicit, but sketch and capability-qualified references are not allowed.",
+      "pattern": "^(?!(?:sketch|agent):|try-|project-)(([a-z0-9]-?)*[a-z](-?[a-z0-9])*)?:[a-z](-?[a-z0-9])*$"
     }
   },
   "required": [

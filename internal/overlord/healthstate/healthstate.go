@@ -27,6 +27,7 @@ import (
 	"github.com/canonical/workshop/internal/overlord/conflict"
 	"github.com/canonical/workshop/internal/overlord/hookstate"
 	"github.com/canonical/workshop/internal/overlord/state"
+	"github.com/canonical/workshop/internal/sdk"
 	"github.com/canonical/workshop/internal/workshop"
 )
 
@@ -199,12 +200,22 @@ func (h HealthState) HasStatusIn(statuses ...Status) bool {
 // Infers the state of a workshop based on the container's state and any of the
 // operations in progress for the workshop. The state must be locked.
 func WorkshopHealth(st *state.State, ws *workshop.Workshop) HealthState {
-	var healthState = HealthState{
+	healthState := HealthState{
 		Timestamp: time.Now().UTC(),
 	}
 
-	// Check the project directory exists.
-	if !ws.Project.Exists() {
+	// Capabilities have no software-project directory. Their ownership comes
+	// from persisted runtime records, including provisional creation records.
+	if sdk.IsCapabilityProjectID(ws.Project.ProjectId) {
+		records, err := workshop.CapabilityStates(st)
+		record := records[workshop.CapabilityKey(ws.User, ws.Name)]
+		if err != nil || record.User == "" || record.User != ws.User || record.Name != ws.Name || ws.Project.ProjectId != sdk.CapabilityProjectID(record.User) {
+			healthState.Status = ErrorStatus
+			healthState.Code = "invalid-capability"
+			healthState.Message = "capability ownership could not be verified"
+			return healthState
+		}
+	} else if !ws.Project.Exists() {
 		st.Warnf("cannot find project directory %q for workshop %q", ws.Project.Path, ws.Name)
 
 		healthState.Status = ErrorStatus
@@ -250,7 +261,7 @@ func WorkshopHealth(st *state.State, ws *workshop.Workshop) HealthState {
 func sdksHealthCheckSummary(st *state.State, changeID string) map[string]HealthCheck {
 	chg := st.Change(changeID)
 
-	var sdkChecks = map[string]HealthCheck{}
+	sdkChecks := map[string]HealthCheck{}
 	for _, task := range chg.Tasks() {
 		if task.Kind() == "run-hook" {
 			var healthCheck HealthCheck
@@ -344,8 +355,10 @@ func (h *healthHandler) Before() error {
 	return nil
 }
 
-var retryTimeout = 1 * time.Second
-var retriesAllowed = 10
+var (
+	retryTimeout   = 1 * time.Second
+	retriesAllowed = 10
+)
 
 func (h *healthHandler) Done() (err error) {
 	var health HealthCheck

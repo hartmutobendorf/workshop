@@ -74,6 +74,13 @@ func OnDo(handler state.HandlerFunc) state.HandlerFunc {
 		defer st.Unlock()
 
 		if err != nil {
+			var transactional bool
+			if readErr := task.Get("capability-transactional", &transactional); readErr != nil && !errors.Is(readErr, state.ErrNoState) {
+				return readErr
+			}
+			if transactional {
+				return err
+			}
 			change := task.Change()
 			if change.Kind() == "refresh" || change.Kind() == "launch" {
 				var setup conflict.ChangeSetup
@@ -454,6 +461,9 @@ func InjectTasks(mainTask *state.Task, extraTasks *state.TaskSet) {
 	// this helper is used before tasks are added to a change.
 	if chg != nil {
 		chg.AddAll(extraTasks)
+	}
+	for _, task := range extraTasks.Tasks() {
+		InheritTaskWorkshopSetup(task, mainTask)
 	}
 
 	// make all halt tasks of the mainTask wait on extraTasks

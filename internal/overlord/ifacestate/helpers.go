@@ -33,6 +33,10 @@ import (
 type checker = func(plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) (bool, error)
 
 func autoConnectChecker(workshopConns []interfaces.ConnRef) checker {
+	return autoConnectCheckerWithPolicy(workshopConns, autoConnectCheck)
+}
+
+func autoConnectCheckerWithPolicy(workshopConns []interfaces.ConnRef, policyCheck checker) checker {
 	return func(p *interfaces.ConnectedPlug, s *interfaces.ConnectedSlot) (bool, error) {
 		conn := interfaces.ConnRef{PlugRef: p.Ref(), SlotRef: s.Ref()}
 		// The pair is explicitly connected in a workshop file.
@@ -44,7 +48,7 @@ func autoConnectChecker(workshopConns []interfaces.ConnRef) checker {
 			if err := p.SetAttr("auto-explicit", "true"); err != nil {
 				return false, err
 			}
-			return autoConnectCheck(p, s)
+			return policyCheck(p, s)
 		}
 
 		// The pair is not explicitly connected but the plug is used in other
@@ -59,38 +63,31 @@ func autoConnectChecker(workshopConns []interfaces.ConnRef) checker {
 
 		// Not mentioned in the workshop file connections list; fallback to a
 		// regular policy check.
-		return autoConnectCheck(p, s)
+		return policyCheck(p, s)
 	}
 }
 
 func autoConnectCheck(plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) (bool, error) {
-	baseDecl := asserts.BuiltinBaseDeclaration()
-	if baseDecl == nil {
-		return false, fmt.Errorf("internal error: cannot find base declaration")
-	}
-
-	ic := policy.ConnectCandidate{
-		Plug:            plug,
-		Slot:            slot,
-		BaseDeclaration: baseDecl,
-	}
-	_, err := ic.CheckAutoConnect()
-	return true, err
+	return checkConnectionPolicy(plug, slot, true, false)
 }
 
-func connectCheck(plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) (bool, error) {
+func checkConnectionPolicy(plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot, auto, capabilityRelationship bool) (bool, error) {
 	baseDecl := asserts.BuiltinBaseDeclaration()
 	if baseDecl == nil {
 		return false, fmt.Errorf("internal error: cannot find base declaration")
 	}
-
 	ic := policy.ConnectCandidate{
-		Plug:            plug,
-		Slot:            slot,
-		BaseDeclaration: baseDecl,
+		Plug:                   plug,
+		Slot:                   slot,
+		BaseDeclaration:        baseDecl,
+		CapabilityRelationship: capabilityRelationship,
+	}
+	if auto {
+		_, err := ic.CheckAutoConnect()
+		return err == nil, err
 	}
 	_, err := ic.Check()
-	return true, err
+	return err == nil, err
 }
 
 // getConns returns information about connections from the state.

@@ -305,7 +305,7 @@ func (cs *clientSuite) TestClientConnect(c *check.C) {
 		"result": { },
                 "change": "42"
 	}`
-	id, err := cs.cli.Connect("b8639dea", "consumer-ws", "consumer", "plug", "b8639dea", "producer-ws", "producer", "slot", nil)
+	id, err := cs.cli.Connect(client.PlugRef{ProjectId: "b8639dea", Workshop: "consumer-ws", Sdk: "consumer", Name: "plug"}, client.SlotRef{ProjectId: "b8639dea", Workshop: "producer-ws", Sdk: "producer", Name: "slot"})
 	c.Assert(err, check.IsNil)
 	c.Check(id, check.Equals, "42")
 	var body map[string]any
@@ -342,7 +342,7 @@ func (cs *clientSuite) TestClientDisconnect(c *check.C) {
                 "change": "42"
 	}`
 	opts := &client.DisconnectOptions{Forget: false}
-	id, err := cs.cli.Disconnect("b8639dea", "consumer-ws", "consumer", "plug", "b8639dea", "producer-ws", "producer", "slot", opts)
+	id, err := cs.cli.Disconnect(client.PlugRef{ProjectId: "b8639dea", Workshop: "consumer-ws", Sdk: "consumer", Name: "plug"}, client.SlotRef{ProjectId: "b8639dea", Workshop: "producer-ws", Sdk: "producer", Name: "slot"}, opts)
 	c.Assert(err, check.IsNil)
 	c.Check(id, check.Equals, "42")
 	var body map[string]any
@@ -379,7 +379,7 @@ func (cs *clientSuite) TestClientDisconnectForget(c *check.C) {
                 "change": "42"
 	}`
 	opts := &client.DisconnectOptions{Forget: true}
-	id, err := cs.cli.Disconnect("b8639dea", "consumer-ws", "consumer", "plug", "b8639dea", "producer-ws", "producer", "slot", opts)
+	id, err := cs.cli.Disconnect(client.PlugRef{ProjectId: "b8639dea", Workshop: "consumer-ws", Sdk: "consumer", Name: "plug"}, client.SlotRef{ProjectId: "b8639dea", Workshop: "producer-ws", Sdk: "producer", Name: "slot"}, opts)
 	c.Assert(err, check.IsNil)
 	c.Check(id, check.Equals, "42")
 	var body map[string]any

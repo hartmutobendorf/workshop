@@ -36,8 +36,8 @@ type CmdConnections struct {
 }
 
 func (c *CmdConnections) Command() *cobra.Command {
-	var cmd = &cobra.Command{
-		Use:     "connections [<WORKSHOP>]",
+	cmd := &cobra.Command{
+		Use:     "connections [<WORKSHOP>|capability/<NAME>]",
 		Args:    cobra.MaximumNArgs(1),
 		Short:   "List interface connections",
 		GroupID: GrpConnect,
@@ -54,6 +54,9 @@ Notes:
 
 - The "--all" option needn't be used with an argument;
   if a workshop is supplied, disconnected plugs are also listed.
+
+- Use capability/<NAME> to list that user's capability endpoints, including
+  disconnected secret plugs that can be authorized with "workshop connect".
 `,
 		Example: `
 List connections for the workshop "nimble" in the current project directory:
@@ -62,13 +65,47 @@ $ workshop connections nimble
 List connections for all workshops in the current project directory:
 $ workshop connections`,
 		RunE:              c.Run,
-		ValidArgsFunction: c.root.completeWorkshopName([]string{"Ready", "Waiting", "Stopped"}),
+		ValidArgsFunction: c.complete,
 	}
 
 	cmd.Flags().BoolVar(&c.all, "all", false, "Include disconnected plugs in the output.")
 	cmd.Flags().BoolVar(&c.noHeaders, "no-headers", false, "Hide table headers.")
 
 	return cmd
+}
+
+func (c *CmdConnections) complete(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	cli, err := c.root.noRetryClient()
+	if err != nil {
+		cobra.CompDebugln(err.Error(), false)
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	project, err := cli.Project(c.root.project())
+	if err != nil {
+		cobra.CompDebugln(err.Error(), false)
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names, directive := completeWorkshopNames(cli, project, args, []string{"Ready", "Waiting", "Stopped"})
+	connections, err := cli.Connections(&client.ConnectionOptions{ProjectId: project.Id, All: true})
+	if err != nil {
+		cobra.CompDebugln(err.Error(), false)
+		return names, directive
+	}
+	addCapability := func(name string) {
+		if name != "" && !slices.Contains(names, "capability/"+name) {
+			names = append(names, "capability/"+name)
+		}
+	}
+	for _, plug := range connections.Plugs {
+		addCapability(plug.Capability)
+	}
+	for _, slot := range connections.Slots {
+		addCapability(slot.Capability)
+	}
+	return names, directive
 }
 
 func isDefaultSystemSlot(slot client.Slot) bool {
@@ -119,12 +156,12 @@ func maybeBound(plug client.PlugRef, plugs []client.Plug) string {
 
 	// check if this plug is bound to
 	idx := slices.IndexFunc(plugs, func(p client.Plug) bool {
-		return p.Workshop == plug.Workshop && p.Sdk == plug.Sdk && p.Name == plug.Name
+		return p.Ref() == plug
 	})
 	if idx != -1 {
 		info := plugs[idx]
 		if info.Bind != nil {
-			bind = endpoint(info.Bind.Workshop, info.Bind.Sdk, info.Bind.Name)
+			bind = info.Bind.String()
 			return bind
 		}
 	}
@@ -137,7 +174,7 @@ func maybeBound(plug client.PlugRef, plugs []client.Plug) string {
 		return false
 	})
 	if idx != -1 {
-		bind = endpoint(plug.Workshop, plug.Sdk, plug.Name)
+		bind = plug.String()
 		return bind
 	}
 
@@ -151,23 +188,30 @@ func (c *CmdConnections) Run(cmd *cobra.Command, av []string) error {
 		return err
 	}
 
-	project, err := cli.Project(c.root.project())
-	if err != nil {
-		return err
-	}
-
-	workshop := ""
+	opts := &client.ConnectionOptions{All: c.all}
 	if len(av) > 0 {
-		workshop = av[0]
 		if c.all {
-			// passing a workshop name already implies --all, error out
-			// when it was passed explicitly
 			return fmt.Errorf("cannot use --all with workshop name")
 		}
-		c.all = true
+		opts.All = true
+		if name, capability := strings.CutPrefix(av[0], "capability/"); capability {
+			if name == "" || strings.Contains(name, "/") {
+				return fmt.Errorf("invalid capability reference %q", av[0])
+			}
+			opts.Capability = name
+		} else {
+			opts.Workshop = av[0]
+		}
 	}
-
-	connections, err := cli.Connections(&client.ConnectionOptions{ProjectId: project.Id, Workshop: workshop, All: c.all})
+	if opts.Capability == "" {
+		project, err := cli.Project(c.root.project())
+		if err != nil {
+			return err
+		}
+		opts.ProjectId = project.Id
+	}
+	c.all = opts.All
+	connections, err := cli.Connections(opts)
 	if err != nil {
 		return err
 	}
@@ -179,8 +223,8 @@ func (c *CmdConnections) Run(cmd *cobra.Command, av []string) error {
 	annotatedConns := make([]connection, 0, len(connections.Established)+len(connections.Undesired))
 	for _, conn := range connections.Established {
 		annotatedConns = append(annotatedConns, connection{
-			plug:          endpoint(conn.Plug.Workshop, conn.Plug.Sdk, conn.Plug.Name),
-			slot:          endpoint(conn.Slot.Workshop, conn.Slot.Sdk, conn.Slot.Name),
+			plug:          conn.Plug.String(),
+			slot:          conn.Slot.String(),
 			manual:        conn.Manual,
 			interfaceName: conn.Interface,
 			bind:          maybeBound(conn.Plug, connections.Plugs),
@@ -189,9 +233,9 @@ func (c *CmdConnections) Run(cmd *cobra.Command, av []string) error {
 
 	for _, plug := range connections.Plugs {
 		if len(plug.Connections) == 0 && c.all {
-			var bind = maybeBound(plug.Ref(), connections.Plugs)
+			bind := maybeBound(plug.Ref(), connections.Plugs)
 			annotatedConns = append(annotatedConns, connection{
-				plug:          endpoint(plug.Workshop, plug.Sdk, plug.Name),
+				plug:          plug.Ref().String(),
 				slot:          "-",
 				interfaceName: plug.Interface,
 				bind:          bind,
@@ -207,7 +251,7 @@ func (c *CmdConnections) Run(cmd *cobra.Command, av []string) error {
 		if len(slot.Connections) == 0 && c.all {
 			annotatedConns = append(annotatedConns, connection{
 				plug:          "-",
-				slot:          endpoint(slot.Workshop, slot.Sdk, slot.Name),
+				slot:          slot.Ref().String(),
 				interfaceName: slot.Interface,
 			})
 		}

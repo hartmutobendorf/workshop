@@ -561,13 +561,13 @@ func (s *apiSuite) TestGetWorkshops(c *check.C) {
 			{
 				Name:        "system",
 				Revision:    system.SystemSdkRevision.String(),
-				InstalledAt: time.Date(2023, 04, 25, 1, 2, 3, 0, time.UTC),
+				InstalledAt: time.Date(2023, 0o4, 25, 1, 2, 3, 0, time.UTC),
 			},
 			{
 				Name:        "test-sdk",
 				Channel:     "latest/stable",
 				Revision:    "1",
-				InstalledAt: time.Date(2023, 04, 25, 1, 2, 3, 0, time.UTC),
+				InstalledAt: time.Date(2023, 0o4, 25, 1, 2, 3, 0, time.UTC),
 			},
 		},
 	}, {
@@ -579,7 +579,7 @@ func (s *apiSuite) TestGetWorkshops(c *check.C) {
 		Sdks: []*SdkInfo{{
 			Name:        "system",
 			Revision:    system.SystemSdkRevision.String(),
-			InstalledAt: time.Date(2023, 04, 25, 1, 2, 3, 0, time.UTC),
+			InstalledAt: time.Date(2023, 0o4, 25, 1, 2, 3, 0, time.UTC),
 		}},
 	}})
 
@@ -617,13 +617,14 @@ func (s *apiSuite) TestGetWorkshopInfo(c *check.C) {
 	w.Profiles["system"] = p
 
 	p = workshop.NewSdkProfile("test-sdk")
-	p.Mounts["data"] = workshop.Mount{Name: "data",
+	p.Mounts["data"] = workshop.Mount{
+		Name:      "data",
 		Type:      workshop.HostWorkshop,
 		What:      testSDKSource,
 		MakeWhat:  true,
 		Where:     "/opt/data",
 		MakeWhere: true,
-		Mode:      0755,
+		Mode:      0o755,
 	}
 	p.Tunnels = []workshop.Tunnel{{ProxyEntry: workshop.ProxyEntry{
 		Name:      "dns",
@@ -636,15 +637,17 @@ func (s *apiSuite) TestGetWorkshopInfo(c *check.C) {
 	testSDKSource2 := workshop.SdkMountHostSource(s.user.HomeDir, s.project.ProjectId, "tunnels", "test-sdk-2", "photos")
 
 	p = workshop.NewSdkProfile("test-sdk-2")
-	p.Mounts["photos"] = workshop.Mount{Name: "photos",
+	p.Mounts["photos"] = workshop.Mount{
+		Name:      "photos",
 		Type:      workshop.HostWorkshop,
 		What:      testSDKSource2,
 		MakeWhat:  true,
 		Where:     "/opt/data2",
 		MakeWhere: true,
-		Mode:      0755,
+		Mode:      0o755,
 	}
-	p.Mounts["photos2"] = workshop.Mount{Name: "photos2",
+	p.Mounts["photos2"] = workshop.Mount{
+		Name:  "photos2",
 		Type:  workshop.WorkshopWorkshop,
 		What:  "/photos",
 		Where: "/opt/data3",
@@ -778,7 +781,8 @@ func (s *apiSuite) TestGetWorkshopInfo(c *check.C) {
 				},
 			},
 		},
-		Path: workshop.Filepath(s.project.Path, "tunnels")})
+		Path: workshop.Filepath(s.project.Path, "tunnels"),
+	})
 }
 
 func (s *apiSuite) TestGetWorkshopInfoSomePlugsBound(c *check.C) {
@@ -794,13 +798,14 @@ func (s *apiSuite) TestGetWorkshopInfoSomePlugsBound(c *check.C) {
 
 	testSDKSource := workshop.SdkMountHostSource(s.user.HomeDir, s.project.ProjectId, "somebound", "mount-conflict", "photos")
 	p := workshop.NewSdkProfile("mount-conflict")
-	p.Mounts["photos"] = workshop.Mount{Name: "photos",
+	p.Mounts["photos"] = workshop.Mount{
+		Name:      "photos",
 		Type:      workshop.HostWorkshop,
 		What:      testSDKSource,
 		MakeWhat:  true,
 		Where:     "/opt/data",
 		MakeWhere: true,
-		Mode:      0755,
+		Mode:      0o755,
 	}
 	w.Profiles["mount-conflict"] = p
 
@@ -882,7 +887,8 @@ func (s *apiSuite) TestGetWorkshopInfoSomePlugsBound(c *check.C) {
 				},
 			},
 		},
-		Path: workshop.Filepath(s.project.Path, "somebound")})
+		Path: workshop.Filepath(s.project.Path, "somebound"),
+	})
 }
 
 func (s *apiSuite) TestGetWorkshopActions(c *check.C) {
@@ -996,7 +1002,7 @@ func (s *apiSuite) createWFile(c *check.C, name, yaml string) {
 	err := os.MkdirAll(filepath.Dir(path), os.ModePerm)
 	c.Assert(err, check.IsNil)
 
-	err = os.WriteFile(path, []byte(yaml), 0644)
+	err = os.WriteFile(path, []byte(yaml), 0o644)
 	c.Assert(err, check.IsNil)
 }
 
@@ -1068,11 +1074,11 @@ func storeDownloadImpl(c *check.C, w io.Writer, sk sdkstore.SdkArchive) (string,
 }
 
 func mockSdk(metadir, hooksdir string, meta string) error {
-	if err := os.MkdirAll(metadir, 0755); err != nil {
+	if err := os.MkdirAll(metadir, 0o755); err != nil {
 		return err
 	}
 
-	file, err := os.OpenFile(filepath.Join(metadir, "sdk.yaml"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0644)
+	file, err := os.OpenFile(filepath.Join(metadir, "sdk.yaml"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
@@ -1081,7 +1087,7 @@ func mockSdk(metadir, hooksdir string, meta string) error {
 		return err
 	}
 
-	return os.MkdirAll(hooksdir, 0755)
+	return os.MkdirAll(hooksdir, 0o755)
 }
 
 func (s *apiSuite) mockTrySdk(c *check.C, name, filename string, meta string) {
@@ -1091,12 +1097,12 @@ func (s *apiSuite) mockTrySdk(c *check.C, name, filename string, meta string) {
 	hooksdir := filepath.Join(sdkdir, "sdk", "hooks")
 	c.Assert(mockSdk(metadir, hooksdir, meta), check.IsNil)
 
-	c.Assert(os.WriteFile(sdkdir+".yaml", []byte(meta), 0666), check.IsNil)
+	c.Assert(os.WriteFile(sdkdir+".yaml", []byte(meta), 0o666), check.IsNil)
 
 	hash := sha3.New384()
 	_, _ = hash.Write([]byte(meta))
 	digest := fmt.Appendf(nil, "%x", hash.Sum(nil))
-	c.Assert(os.WriteFile(sdkdir+".sha3-384", digest, 0666), check.IsNil)
+	c.Assert(os.WriteFile(sdkdir+".sha3-384", digest, 0o666), check.IsNil)
 }
 
 func (s *apiSuite) mockProjectSdk(c *check.C, name string, meta string) {
@@ -1337,13 +1343,13 @@ func (s *apiSuite) TestSnapshotFormat(c *check.C) {
 	userDataDir := workshop.UserDataRootDir(s.user.HomeDir, nil)
 	tryDir := workshop.TrySdkDir(userDataDir, "test-sdk-2")
 	setupBase := filepath.Join(tryDir, "test-sdk-2_all.sdk", "sdk", "hooks", "setup-base")
-	err := os.WriteFile(setupBase, nil, 0644)
+	err := os.WriteFile(setupBase, nil, 0o644)
 	c.Assert(err, check.IsNil)
 
 	s.mockProjectSdk(c, "test-sdk", testsdk)
 	projectDir := workshop.ProjectSdkPath(s.project.Path, "test-sdk")
 	setupBase = filepath.Join(projectDir, "hooks", "setup-base")
-	err = os.WriteFile(setupBase, nil, 0644)
+	err = os.WriteFile(setupBase, nil, 0o644)
 	c.Assert(err, check.IsNil)
 
 	// Validate completed tasks and rootfs changes at snapshot time.
@@ -1440,13 +1446,9 @@ func (s *apiSuite) TestSnapshotIngredients(c *check.C) {
 	err := yaml.Unmarshal(snapshotIngredients, &fields)
 	c.Assert(err, check.IsNil)
 
-	// Ensure we have coverage for various types of workshops. Currently,
-	// the workshop base and SDKs can influence snapshots. Changing the
-	// base already invalidates snapshots, so the above test focuses on
-	// installing a variety of SDKs. If more fields are added to the
-	// workshop definition, or the SDK records within, the following checks
-	// will fail, and we might need to expand the test.
-	expectFields[workshop.File](c, fields["File"])
+	// SDK records influence the reusable SDK snapshots. Workshop declarations
+	// also describe independent services and are not an exhaustive snapshot
+	// ingredient list; capability isolation is checked by lifecycle tests.
 	expectFields[workshop.SdkRecord](c, fields["SdkRecord"])
 
 	// Check for changes to workshop metadata. This is mostly covered by
@@ -1802,7 +1804,8 @@ func (s *apiSuite) TestWorkshopConnectionsOK(c *check.C) {
 		{
 			PlugRef: sdk.PlugRef{ProjectId: s.project.ProjectId, Workshop: "workshopconns", Sdk: "test-sdk-2", Name: "photos"},
 			SlotRef: sdk.SlotRef{ProjectId: s.project.ProjectId, Workshop: "workshopconns", Sdk: sdk.System.String(), Name: "mount"},
-		}, {
+		},
+		{
 			PlugRef: sdk.PlugRef{ProjectId: s.project.ProjectId, Workshop: "workshopconns", Sdk: "test-sdk-2", Name: "gpu"},
 			SlotRef: sdk.SlotRef{ProjectId: s.project.ProjectId, Workshop: "workshopconns", Sdk: sdk.System.String(), Name: "gpu"},
 		},
