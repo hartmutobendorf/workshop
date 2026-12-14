@@ -36,17 +36,17 @@ import (
 
 var StopLogInterval = 30 * time.Second
 
-var StopWorkshop = (workshop.Backend).StopWorkshop
+var StopWorkshop = workshop.Backend.StopWorkshop
 
 func (m *WorkshopManager) doDownloadBase(task *state.Task, tomb *tomb.Tomb) error {
-	user, project, w, err := UserProjectWorkshop(task)
+	user, project, _, err := UserProjectWorkshop(task)
 	if err != nil {
 		return err
 	}
 
 	st := task.State()
 	st.Lock()
-	image, err := WorkshopBase(task.Change(), w, NewWorkshop)
+	image, err := TaskWorkshopBase(task, NewWorkshop)
 	st.Unlock()
 	if err != nil {
 		return err
@@ -79,7 +79,7 @@ func (m *WorkshopManager) doConstructWorkshop(task *state.Task, tomb *tomb.Tomb)
 	defer cancel()
 
 	st.Lock()
-	wf, err := WorkshopFile(task.Change(), w, NewWorkshop)
+	wf, err := TaskWorkshopFile(task, NewWorkshop)
 	st.Unlock()
 	if err != nil {
 		return err
@@ -93,7 +93,7 @@ func (m *WorkshopManager) doConstructWorkshop(task *state.Task, tomb *tomb.Tomb)
 	}
 
 	st.Lock()
-	snapshot, err := WorkshopSdkSnapshot(task.Change(), w, lastIntact)
+	snapshot, err := TaskWorkshopSdkSnapshot(task, lastIntact)
 	st.Unlock()
 	if err != nil {
 		return err
@@ -150,7 +150,7 @@ func (m *WorkshopManager) doCreateWorkshopStorage(task *state.Task, tomb *tomb.T
 	}
 
 	aptCache := workshop.AptCacheDir(prj.ProjectId, w)
-	if err := os.MkdirAll(aptCache, 0755); err != nil {
+	if err := os.MkdirAll(aptCache, 0o755); err != nil {
 		return err
 	}
 	if err = sys.ChownPath(aptCache, uid, gid); err != nil {
@@ -302,7 +302,7 @@ func (m *WorkshopManager) doMountProject(task *state.Task, tomb *tomb.Tomb) erro
 	}
 
 	// Configure workshop core properties: project directory
-	var prjMount = workshop.Mount{
+	prjMount := workshop.Mount{
 		Name:  workshop.ConfigProjectPathDevice,
 		Type:  workshop.HostWorkshop,
 		What:  prj.Path,
@@ -352,7 +352,7 @@ func (m *WorkshopManager) doStop(task *state.Task, tomb *tomb.Tomb) error {
 	_ = task.Get("force", &force)
 	st.Unlock()
 
-	var stopped = make(chan error)
+	stopped := make(chan error)
 	stopctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -381,7 +381,7 @@ func (m *WorkshopManager) doExpandWorkshopDisk(task *state.Task, tomb *tomb.Tomb
 
 	st := task.State()
 	st.Lock()
-	wf, err := WorkshopFile(task.Change(), w, NewWorkshop)
+	wf, err := TaskWorkshopFile(task, NewWorkshop)
 	st.Unlock()
 	if err != nil {
 		return err
@@ -408,7 +408,7 @@ func (m *WorkshopManager) doRemoveWorkshop(task *state.Task, tomb *tomb.Tomb) er
 	}
 	st := task.State()
 	st.Lock()
-	err = SetSnapshotLastUsed(task.Change(), w, age, task.ID(), time.Now())
+	err = SetTaskSnapshotLastUsed(task, age, time.Now())
 	st.Unlock()
 	if err != nil {
 		return err
@@ -432,7 +432,7 @@ func (m *WorkshopManager) doRemoveWorkshopStash(task *state.Task, tomb *tomb.Tom
 	if task.Change().Kind() == "remove" {
 		age = OldStash
 	}
-	err = SetSnapshotLastUsed(task.Change(), w, age, task.ID(), time.Now())
+	err = SetTaskSnapshotLastUsed(task, age, time.Now())
 	st.Unlock()
 	if err != nil {
 		return err
@@ -473,7 +473,7 @@ func (m *WorkshopManager) undoStashWorkshop(task *state.Task, tomb *tomb.Tomb) e
 
 	st := task.State()
 	st.Lock()
-	err = SetSnapshotLastUsed(task.Change(), w, NewWorkshop, task.ID(), time.Now())
+	err = SetTaskSnapshotLastUsed(task, NewWorkshop, time.Now())
 	st.Unlock()
 	if err != nil {
 		return err
@@ -506,7 +506,7 @@ func (m *WorkshopManager) doCreateStateStorage(task *state.Task, tomb *tomb.Tomb
 	}
 
 	storage := workshop.StateStorageDir(prj.ProjectId, w)
-	if err := os.MkdirAll(storage, 0755); err != nil {
+	if err := os.MkdirAll(storage, 0o755); err != nil {
 		return err
 	}
 	if err = sys.ChownPath(storage, uid, gid); err != nil {
@@ -559,7 +559,7 @@ func (m *WorkshopManager) doDeleteUnusedSnapshots(task *state.Task, tomb *tomb.T
 	st.Lock()
 	defer st.Unlock()
 
-	snapshot, lastUsed, err := SnapshotLastUsedByTask(task)
+	snapshot, lastUsed, err := TaskSnapshotLastUsedByTask(task)
 	if err != nil {
 		if !errors.Is(err, state.ErrNoState) {
 			logger.Noticef("On WorkshopManager.doDeleteUnusedSnapshots: internal error: %v", err)
@@ -597,7 +597,7 @@ func (m *WorkshopManager) deleteUnusedSnapshot(ctx context.Context, task *state.
 			return false, &state.Retry{}
 		}
 
-		taskID, time, err := SnapshotLastUsed(change, snapshot)
+		taskID, time, err := RuntimeSnapshotLastUsed(change, snapshot)
 		if errors.Is(err, state.ErrNoState) {
 			continue
 		}

@@ -52,6 +52,7 @@ type SdkVolume struct {
 type SdkInstalled struct {
 	ProjectPath string `json:"project-path"`
 	Workshop    string `json:"workshop"`
+	Capability  string `json:"capability,omitempty"`
 	Channel     string `json:"channel,omitempty"`
 	Base        string `json:"base,omitempty"`
 	Arch        string `json:"architecture,omitempty"`

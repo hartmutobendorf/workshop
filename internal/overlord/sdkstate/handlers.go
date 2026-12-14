@@ -52,7 +52,7 @@ func SdkSetup(task *state.Task, w string, age Age) (sdk.Setup, error) {
 		return sdk.Setup{}, err
 	}
 
-	setups, err := WorkshopSdks(task.Change(), w, age)
+	setups, err := TaskWorkshopSdks(task, age)
 	if err != nil {
 		return sdk.Setup{}, err
 	}
@@ -91,7 +91,7 @@ func (m *SdkManager) doRetrieveSdk(task *state.Task, tomb *tomb.Tomb) error {
 
 	st := task.State()
 	st.Lock()
-	file, err := WorkshopFile(task.Change(), w, NewWorkshop)
+	file, err := TaskWorkshopFile(task, NewWorkshop)
 	st.Unlock()
 	if err != nil {
 		return err
@@ -168,7 +168,7 @@ func (m *SdkManager) retrieveSdk(ctx context.Context, task *state.Task, rec sdk.
 	rev := revert.New()
 	defer rev.Fail()
 
-	writer, err := osutil.NewAtomicFile(path, 0666, 0, osutil.NoChown, osutil.NoChown)
+	writer, err := osutil.NewAtomicFile(path, 0o666, 0, osutil.NoChown, osutil.NoChown)
 	if err != nil {
 		return err
 	}
@@ -240,7 +240,7 @@ func extractSdkYAML(ctx context.Context, task *state.Task, rec sdk.Setup) (strin
 		return "", err
 	}
 
-	if err := osutil.AtomicWriteFile(cache, content, 0666, 0); err != nil {
+	if err := osutil.AtomicWriteFile(cache, content, 0o666, 0); err != nil {
 		return "", err
 	}
 	return string(content), nil
@@ -414,7 +414,7 @@ func (m *SdkManager) doSnapshotSdk(task *state.Task, tomb *tomb.Tomb) error {
 	}
 
 	st.Lock()
-	snapshot, err := WorkshopSdkSnapshot(change, w, sk)
+	snapshot, err := TaskWorkshopSdkSnapshot(task, sk)
 	st.Unlock()
 	if err != nil {
 		return err

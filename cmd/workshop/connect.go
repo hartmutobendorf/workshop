@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -31,7 +30,7 @@ type CmdConnect struct {
 }
 
 func (c *CmdConnect) Command() *cobra.Command {
-	var cmd = &cobra.Command{
+	cmd := &cobra.Command{
 		Use:     "connect <WORKSHOP>/<SDK>:<PLUG> [<WORKSHOP>/<SDK>][:<SLOT>]",
 		Args:    cobra.RangeArgs(1, 2),
 		Short:   "Connect a plug to a slot",
@@ -53,6 +52,10 @@ that is specified as the second argument or deduced from the context.
 
 - If the target slot is compatible with the plug, the command attempts
   to connect them and returns the result.
+
+- Capability endpoints use capability/<NAME>/<SDK>:<PLUG OR SLOT>.
+  An omitted target or a :<SLOT> target stays inside that capability.
+  Cross-container service connections require a declared capability relationship.
 
 
   Notes:
@@ -87,55 +90,16 @@ func (c *CmdConnect) Run(cmd *cobra.Command, av []string) error {
 		return err
 	}
 
-	project, err := cli.Project(c.root.project())
+	plugRef, slotRef, err := connectionEndpoints(cli, c.root, av, true)
 	if err != nil {
 		return err
 	}
-
-	plugRef, err := client.ParseShortPlugRef(av[0])
-	if err != nil {
-		return err
-	}
-	plugRef.ProjectId = project.Id
-
-	slotRef := &client.SlotRef{}
-	if len(av) > 1 {
-		// check if the second arg is a short version of the system-provided slot reference
-		if strings.HasPrefix(av[1], ":") {
-			slotRef.Workshop = plugRef.Workshop
-			slotRef.Sdk = "system"
-			slotRef.Name = av[1][1:]
-		} else {
-			slotRef, err = client.ParseShortSlotRef(av[1])
-			if err != nil {
-				// see if an SDK (empty slot) reference provided
-				slotRef, err = client.ParseSlotSdkRef(av[1])
-				if err != nil {
-					return err
-				}
-			}
-		}
-		slotRef.ProjectId = plugRef.ProjectId
-	} else {
-		// workshop connect <workshop>/<sdk>:plug which means that the plug will
-		// be attempted to connect to the same name slot in the system SDK (if
-		// exists)
-		slotRef.ProjectId = plugRef.ProjectId
-		slotRef.Workshop = plugRef.Workshop
-		slotRef.Sdk = "system"
-		slotRef.Name = plugRef.Name
-	}
-
-	if plugRef.ProjectId != slotRef.ProjectId {
+	if plugRef.Capability == "" && slotRef.Capability == "" &&
+		(plugRef.ProjectId != slotRef.ProjectId || plugRef.Workshop != slotRef.Workshop) {
 		return fmt.Errorf("cannot connect plugs and slots across different workshops")
 	}
 
-	if plugRef.Workshop != slotRef.Workshop {
-		return fmt.Errorf("cannot connect plugs and slots across different workshops")
-	}
-
-	changeId, err := cli.Connect(plugRef.ProjectId, plugRef.Workshop, plugRef.Sdk, plugRef.Name,
-		slotRef.ProjectId, slotRef.Workshop, slotRef.Sdk, slotRef.Name, nil)
+	changeId, err := cli.Connect(*plugRef, *slotRef)
 	if err != nil {
 		return err
 	}
@@ -157,13 +121,13 @@ func (c *CmdConnect) complete(cmd *cobra.Command, args []string, toComplete stri
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
-	project, err := cli.Project(c.root.project())
+	opts, err := connectionCompletionScope(cli, c.root, args, toComplete)
 	if err != nil {
 		cobra.CompDebugln(err.Error(), false)
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
-	connections, err := cli.Connections(&client.ConnectionOptions{ProjectId: project.Id, All: true})
+	connections, err := cli.Connections(opts)
 	if err != nil {
 		cobra.CompDebugln(err.Error(), false)
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -173,7 +137,7 @@ func (c *CmdConnect) complete(cmd *cobra.Command, args []string, toComplete stri
 	disconnectedPlugs := make(map[string]client.Plug)
 	for _, plug := range connections.Plugs {
 		if len(plug.Connections) == 0 {
-			plugString := endpoint(plug.Workshop, plug.Sdk, plug.Name)
+			plugString := plug.Ref().String()
 			disconnectedPlugs[plugString] = plug
 		}
 	}
@@ -189,8 +153,8 @@ func (c *CmdConnect) complete(cmd *cobra.Command, args []string, toComplete stri
 			break
 		}
 		for _, slot := range connections.Slots {
-			if plug.Interface == slot.Interface && plug.Workshop == slot.Workshop {
-				completions = append(completions, endpoint(slot.Workshop, slot.Sdk, slot.Name))
+			if plug.Interface == slot.Interface && compatibleEndpointScope(plug, slot) {
+				completions = append(completions, slot.Ref().String())
 			}
 		}
 	}

@@ -1,0 +1,27 @@
+name: dev
+base: ubuntu@24.04
+sdks:
+  - name: go
+    plugs:
+      github:
+        interface: tunnel
+        endpoint: localhost:9080
+capabilities:
+  - name: github-readonly
+    base: ubuntu@24.04
+    sdks:
+      - name: try-github-service
+        slots:
+          api:
+            interface: tunnel
+            endpoint: localhost:8080
+      - name: system
+        slots:
+          github-token:
+            interface: secret
+            attributes:
+              service: workshop-github
+              account: readonly
+connections:
+  - plug: go:github
+    slot: capability/github-readonly/github-service:api

@@ -351,3 +351,30 @@ func (m *connectSuite) TestConnectCompletionWorkshopMismatch(c *check.C) {
 	c.Assert(compDirective, check.Equals, cobra.ShellCompDirectiveNoFileComp)
 	c.Check(len(completions), check.Equals, 0)
 }
+
+// TestConnectCapabilityWithoutProject checks that an explicit manual grant can
+// be requested outside a project and that slot shorthand stays capability-local.
+func (m *connectSuite) TestConnectCapabilityWithoutProject(c *check.C) {
+	m.RedirectClientToTestServer(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/connections":
+			c.Check(r.Method, check.Equals, http.MethodPost)
+			c.Check(DecodedRequestBody(c, r), check.DeepEquals, map[string]any{
+				"action": "connect",
+				"plugs":  []any{map[string]any{"project-id": "", "workshop": "", "capability": "github-readonly", "sdk": "github-service", "plug": "token"}},
+				"slots":  []any{map[string]any{"project-id": "", "workshop": "", "capability": "github-readonly", "sdk": "system", "slot": "github-token"}},
+			})
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintln(w, `{"type":"async","change":"42","status-code":202}`)
+		case "/v1/changes/42":
+			fmt.Fprintln(w, mockReadyChangeJSON)
+		default:
+			c.Errorf("capability-only connect attempted unrelated project lookup %q", r.URL.Path)
+			http.Error(w, "unexpected project lookup", http.StatusBadRequest)
+		}
+	})
+	for _, slot := range []string{"capability/github-readonly/system:github-token", ":github-token"} {
+		cmd := &CmdConnect{root: &CmdRoot{}}
+		c.Check(cmd.Run(cmd.Command(), []string{"capability/github-readonly/github-service:token", slot}), check.IsNil)
+	}
+}

@@ -373,6 +373,9 @@ func (r Ref) String() string {
 }
 
 func (r Ref) ShortRef() string {
+	if IsCapabilityProjectID(r.ProjectId) {
+		return fmt.Sprintf("capability/%s/%s", r.Workshop, r.Sdk)
+	}
 	return fmt.Sprintf("%s/%s", r.Workshop, r.Sdk)
 }
 
@@ -455,6 +458,7 @@ func validateAssumptions(assumptions []string) error {
 
 	return nil
 }
+
 func setPlugsFromSdkFile(f *File, sdk *Info) error {
 	for name, data := range f.Plugs {
 		iface, label, attrs, err := convertToSlotOrPlugData("plug", name, data)
@@ -562,7 +566,6 @@ func (e *AttributeNotFoundError) Error() string {
 		return fmt.Sprintf("attribute %q not found for plug %q", e.Attribute, e.Plug.ShortRef())
 	}
 	return fmt.Sprintf("attribute %q not found for slot %q", e.Attribute, e.Slot.ShortRef())
-
 }
 
 func (slot *SlotInfo) Attr(key string, val any) error {

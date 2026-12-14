@@ -69,7 +69,7 @@ func LxdProfile(conn lxd.InstanceServer, pid, wp, profile string) (*api.Profile,
 }
 
 func LxdToSdkProfile(profile string, devs map[string]map[string]string, config map[string]string) (workshop.SdkProfile, error) {
-	var pr = workshop.NewSdkProfile(profile)
+	pr := workshop.NewSdkProfile(profile)
 	for devname, dev := range devs {
 		name := strings.TrimPrefix(devname, DeviceName(profile, ""))
 
@@ -127,7 +127,15 @@ func LxdToSdkProfile(profile string, devs map[string]map[string]string, config m
 				if err != nil {
 					return pr, err
 				}
-				pr.Tunnels = append(pr.Tunnels, workshop.Tunnel{ProxyEntry: *proxyEntry})
+				tunnel := workshop.Tunnel{ProxyEntry: *proxyEntry}
+				if data := config[DeviceConfigKey(devname)]; data != "" {
+					if err := json.Unmarshal([]byte(data), &tunnel); err != nil {
+						return pr, fmt.Errorf("cannot load tunnel %q: %w", name, err)
+					}
+					// The active device remains authoritative for the local half.
+					tunnel.ProxyEntry = *proxyEntry
+				}
+				pr.Tunnels = append(pr.Tunnels, tunnel)
 			case "ssh-agent":
 				proxyEntry, err := proxyEntryFromLxdDevice(name, dev)
 				if err != nil {

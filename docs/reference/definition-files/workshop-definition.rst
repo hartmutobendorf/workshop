@@ -11,7 +11,7 @@ Workshop definition
 A *workshop definition* is the YAML file
 that |ws_markup| reads to launch and refresh a workshop.
 It names the base image, lists the SDKs to install,
-declares any extra plugs, slots, or connections,
+declares separately running capabilities and plug/slot connections,
 and records reusable shell actions.
 The file is authored by the workshop's user.
 
@@ -54,7 +54,8 @@ Top-level fields
    * - :samp:`base` (required)
      - string
      - Base operating system image.
-       One of :samp:`ubuntu@22.04`, :samp:`ubuntu@24.04`, or :samp:`ubuntu@26.04`.
+       One of :samp:`ubuntu@20.04`, :samp:`ubuntu@22.04`,
+       :samp:`ubuntu@24.04`, or :samp:`ubuntu@26.04`.
 
        SDKs that declare a :samp:`base` must use the same value;
        SDKs without a :samp:`base` are accepted on any workshop.
@@ -101,6 +102,12 @@ Top-level fields
        Each entry references an existing SDK and configures it for the workshop.
        The system SDK is installed first implicitly and is not required here.
        See :ref:`ref_workshop_definition_sdk_entry`.
+
+   * - :samp:`capabilities`
+     - array
+     - Explicitly named, user-owned service containers required by this workshop.
+       Their SDKs run separately rather than being installed in this workshop.
+       See :ref:`ref_workshop_definition_capability_entry`.
 
    * - :samp:`connections`
      - array
@@ -189,6 +196,72 @@ Each item in :samp:`sdks` is an object with these fields:
        See :ref:`ref_workshop_definition_interfaces`.
 
 
+.. _ref_workshop_definition_capability_entry:
+
+Capability entry
+~~~~~~~~~~~~~~~~
+
+Each item in :samp:`capabilities` declares one LXD container:
+
+.. list-table::
+   :header-rows: 1
+   :width: 95
+   :widths: 2 1 6
+
+   * - Key
+     - Value
+     - Description
+
+   * - :samp:`name` (required)
+     - string
+     - Explicit instance name, using the workshop naming rules.
+       Names must be unique within the definition.
+       The same host user's projects share this instance only when they
+       declare the same name and an agreeing recipe.
+       A different name creates a separate instance, even with identical SDKs.
+       Other host users have separate instances and credential contexts.
+
+   * - :samp:`base` (required)
+     - string
+     - Capability base image, using the supported workshop base values.
+       This must be explicit; it is not inherited from the consumer.
+
+   * - :samp:`sdks` (required)
+     - array
+     - Capability-local SDK entries, using the ordinary source prefixes,
+       channels, plugs, slots, and local bindings described above.
+       At least one regular SDK is required. The system SDK is implicit;
+       list it to add local secret selectors or other endpoints.
+       The sketch SDK is not supported.
+
+   * - :samp:`connections`
+     - array
+     - Connections within the capability, using :samp:`<SDK>:<ENDPOINT>`.
+       Capability-qualified references are not permitted here.
+       Interface policy still applies: declaring a secret connection does
+       not authorize it.
+
+Capabilities do not accept :samp:`runtime`, resource settings,
+:samp:`actions`, or nested :samp:`capabilities`.
+They always use containers and do not inherit the consuming project's mount,
+home directory, SDK set, or interfaces.
+Bindings remain local to one runtime; use a connection, not a binding,
+to connect a consumer to a capability.
+
+Declarations sharing a name must agree on base, SDK source and channel,
+capability-side endpoint additions, local connections, and credential selectors.
+Equivalent channel, interface attribute, and secret-selector defaults are
+normalized before comparison. For example, tunnel endpoints written as
+:samp:`8080`, :samp:`localhost:8080`, and :samp:`127.0.0.1:8080/tcp` agree.
+The relative order of regular SDKs is significant because their setup hooks
+run sequentially; moving the implicit system SDK entry does not change it.
+Project-local SDKs include their absolute source location in this comparison;
+two projects' :samp:`project-service` entries are not automatically the same source.
+A conflicting launch or refresh fails without changing the existing shared service.
+Use another capability name for a deliberately different recipe while other
+workshops still declare the original one.
+
+
 .. _ref_workshop_definition_plug_slot:
 
 Plug or slot entry (under an SDK)
@@ -264,6 +337,21 @@ Each item in :samp:`connections` links a plug to a slot of the same interface:
 
 A plug that has a :samp:`bind` set under its SDK entry
 cannot also be listed in :samp:`connections`.
+
+A consumer can select a declared capability endpoint with
+:samp:`capability/<NAME>/<SDK>:<ENDPOINT>` in either :samp:`plug` or :samp:`slot`.
+Use the SDK's unprefixed name even when its source is :samp:`try-` or :samp:`project-`.
+The other endpoint must belong to this consuming workshop, and the interface
+must support that direction. Capability-local connections belong inside
+the capability entry. Capability-to-capability connections and arbitrary
+workshop-to-workshop connections are not enabled.
+
+Capability service connections use the :samp:`tunnel` interface between LXD
+containers, with TCP or Unix-socket endpoints. UDP and VM endpoints are not
+supported for these connections. A consumer's TCP listener must use a loopback
+address, so connecting it does not expose the shared service to other workshops.
+The transport uses native LXD proxy devices and does not allocate a host TCP port.
+
 
 
 .. _ref_workshop_definition_action_entry:
@@ -392,6 +480,84 @@ Workshop that pulls an SDK from the try area:
 .. literalinclude:: ../../examples/workshop-try-go.yaml
    :language: yaml
    :caption: .workshop/try-go.yaml
+
+
+.. _ref_workshop_definition_capability_workflow:
+
+Using a shared capability
+-------------------------
+
+The example below assumes that you have published a local trial SDK named
+:samp:`github-service` using :command:`sdkcraft try`.
+Its service listens on :samp:`127.0.0.1:8080` and declares a secret plug
+named :samp:`token`.
+The definition adds its service-provider tunnel slot and a capability-local
+system secret slot. The consumer receives a tunnel, not the SDK payload
+or its credential-delivery socket.
+
+.. literalinclude:: ../../examples/workshop-capability.yaml
+   :language: yaml
+   :caption: .workshop/dev.yaml
+
+Run :command:`workshop launch dev` as usual.
+The capability starts as a dependency, but its secret plug remains unauthorized.
+As the owning host user, explicitly grant the lookup with:
+
+.. code-block:: text
+
+   workshop connect capability/github-readonly/github-service:token capability/github-readonly/system:github-token
+
+A grant belongs to the capability plug and approved selector, not to each
+consumer. Listing the capability or adding a declarative connection never
+grants credential access. Valid unchanged grants survive stop/start, daemon
+restart, and SDK refresh only while the interface's connection-maintenance
+rules permit them.
+
+The SDK service may need a restart before it requests the new credential.
+A started container or systemd unit is not proof of usable credentials;
+the service must handle missing credentials without exposing unauthorized operations.
+Selectors contain keyring references, never the credential value.
+An unchanged selector retrieves a rotated key on the next request;
+changing a selector revokes its old grant and requires an explicit reconnect.
+See :ref:`exp_secret_interface` for the whole-container secret exposure boundary.
+
+To share the service from another project, declare the same
+:samp:`github-readonly` entry there and add that consumer's service connection.
+Sharing also shares service state, caches, sessions, availability, and authority;
+it is appropriate only when the service itself is safe for those consumers.
+Service operations may exercise a key's authority without revealing its raw value.
+The boundary does not protect against the host owner or root, or prevent a
+misbehaving service from leaking a key it has already fetched.
+Disconnecting stops new access but cannot retract data already delivered.
+
+After another :command:`sdkcraft try`, run :command:`workshop refresh dev`
+on any consumer. Matching content is reused; changed content updates the one
+shared capability for every consumer, including other projects.
+Expect a shared service interruption while the capability is replaced.
+Unrelated consumer workshops are not rebuilt merely to update this service.
+A failed operation restores the previous instance, retained service state,
+applied references, and still-valid connections; it cannot reverse external
+API calls or credentials already disclosed by the service.
+
+Capability reconciliation is always transactional.
+With :samp:`--wait-on-error`, operations touching capabilities warn and roll
+back on failure instead of leaving a shared service paused.
+Same-base SDK updates retain the capability filesystem.
+When changing the base, the SDK's :samp:`save-state` and :samp:`restore-state`
+hooks are responsible for transferring service data to the replacement.
+
+Stopping one consumer leaves the service running for other running consumers.
+Stopping the last running consumer stops the service but retains its container
+and state while an existing workshop still declares it.
+Starting a consumer reuses that retained instance.
+Removing a declaration through a successful refresh, or removing its workshop,
+releases that consumer's reference and service connections.
+Removing the final applied declaration deletes the capability container and
+its service-owned state, caches, and sessions. This deletion is destructive;
+it does not delete the host keyring item or unrelated SDK artifacts.
+Unapplied file edits do not change references, and daemon restart or socket
+deactivation does not count as stopping a consumer.
+There is no separate capability-management command family.
 
 
 See also

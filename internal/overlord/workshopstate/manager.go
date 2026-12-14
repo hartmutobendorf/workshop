@@ -48,9 +48,7 @@ type WorkshopManager struct {
 	vmsUnavailable error
 }
 
-var (
-	snapshotCooldownTime = 1 * time.Hour // Time to wait before deleting unused snapshots.
-)
+var snapshotCooldownTime = 1 * time.Hour // Time to wait before deleting unused snapshots.
 
 func New(st *state.State, runner *state.TaskRunner) *WorkshopManager {
 	manager := &WorkshopManager{
@@ -82,6 +80,8 @@ func New(st *state.State, runner *state.TaskRunner) *WorkshopManager {
 	runner.AddCleanup("remove-workshop", manager.doDeleteUnusedSnapshots)
 	runner.AddCleanup("stash-workshop", manager.doDeleteUnusedSnapshots)
 	runner.AddCleanup("remove-workshop-stash", manager.doDeleteUnusedSnapshots)
+
+	registerCapabilityHandlers(manager, runner)
 
 	return manager
 }
@@ -158,13 +158,16 @@ func (w *WorkshopManager) ResolveWorkshopInstanceID(
 	if hasUser {
 		searchCtx = context.WithValue(searchCtx, workshop.ContextUser, user)
 	} else {
-		_, hasUser = ctx.Value(workshop.ContextUser).(string)
+		user, hasUser = ctx.Value(workshop.ContextUser).(string)
 	}
 
 	cid, hasCID := ctx.Value(workshop.ContextVsockCID).(uint32)
 
 	if instanceID == "" || (!hasUser && !hasCID) {
 		return nil, nil
+	}
+	if identity, capabilityAuth, err := w.resolveCapabilityInstanceID(ctx, user, instanceID); capabilityAuth {
+		return identity, err
 	}
 
 	// We ask for all projects, but only get one if the user is known.
@@ -176,6 +179,9 @@ func (w *WorkshopManager) ResolveWorkshopInstanceID(
 	for user, projects := range allProjects {
 		userCtx := context.WithValue(ctx, workshop.ContextUser, user)
 		for _, project := range projects {
+			if sdk.IsCapabilityProjectID(project.ProjectId) {
+				continue
+			}
 			projectCtx := context.WithValue(
 				userCtx,
 				workshop.ContextProjectId,

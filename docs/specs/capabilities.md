@@ -4,7 +4,7 @@
 
 # Workshop capabilities
 
-Status: Proposed — not implemented.
+Status: Implemented on the feature branch; live host-side acceptance pending.
 
 ## Summary
 
@@ -30,14 +30,15 @@ not the provider's runtime environment.
 An MCP service is an illustrative use case,
 not a new MCP-specific interface, protocol, or client-configuration feature.
 
-This document defines required future behavior and architecture boundaries for review.
-It does not describe functionality available in the current parser or CLI.
-Current implementation facts are identified separately in
+This document records the behavioral and architecture contract for capabilities.
+Focused tests exercise the implementation with isolated backends and interface fixtures;
+live LXD and host-keyring acceptance remains required.
+The original implementation baseline is recorded separately in
 [Fit with the existing architecture](#fit-with-the-existing-architecture).
-The proposal will use existing launch, refresh, start, stop, remove, and connection workflows;
-it will not introduce a separate capability-management command family.
-It does not prescribe declaration serialization, new REST fields, Go signatures,
-migration encodings, relay paths, or future endpoint command grammar.
+Capabilities use the existing launch, refresh, start, stop, remove, and connection workflows,
+without a separate capability-management command family.
+See the [workshop definition reference](../reference/definition-files/workshop-definition.rst)
+for the implemented declaration and endpoint syntax.
 
 ## Ownership and declaration agreement
 
@@ -334,10 +335,10 @@ or credentials already disclosed by a service.
 
 ## Fit with the existing architecture
 
-The following describes observed current implementation separately
-from the capability behavior required above.
-Capabilities, shared reference accounting, and multi-consumer recovery
-are new work in this proposal.
+The following records the implementation baseline used to design capabilities,
+before this feature. It distinguishes facilities that could be reused
+from the shared identity, lifecycle, transport, and recovery work required
+by the contract above.
 
 ### Definitions and artifact resolution
 
@@ -461,9 +462,9 @@ and persistence encodings to a later implementation review.
 
 ## Acceptance scenarios
 
-These ten named cases are required proof for a future implementation.
-They are not tests run for this proposal
-and must not be read as features currently available.
+These ten named cases define required acceptance proof for the implementation.
+Focused tests use isolated backends and interface fixtures;
+they do not establish live LXD or host-keyring acceptance.
 Unless a row states otherwise,
 A and B mean existing workshops in Alice's distinct software projects A and B,
 with compatible applied requirements for Alice's `github-readonly` capability.

@@ -38,34 +38,50 @@ import (
 )
 
 type collectFilter struct {
-	projectId string
-	workshop  string
-	ifaceName string
-	connected bool
+	projectId    string
+	workshop     string
+	ifaceName    string
+	connected    bool
+	capabilities map[string]bool
+}
+
+func (c *collectFilter) runtimeMatches(projectID, name string) bool {
+	return (c.projectId == projectID && (c.workshop == "" || c.workshop == name)) || c.capabilities[projectID+"/"+name]
+}
+
+func (c *collectFilter) connectionMatches(ref *interfaces.ConnRef) bool {
+	if (c.projectId == ref.PlugRef.ProjectId && (c.workshop == "" || c.workshop == ref.PlugRef.Workshop)) ||
+		(c.projectId == ref.SlotRef.ProjectId && (c.workshop == "" || c.workshop == ref.SlotRef.Workshop)) {
+		return true
+	}
+	// Project listings include declared capability grants, not service links
+	// that belong exclusively to another consuming project.
+	return sdk.IsCapabilityProjectID(ref.PlugRef.ProjectId) && sdk.IsCapabilityProjectID(ref.SlotRef.ProjectId) &&
+		c.runtimeMatches(ref.PlugRef.ProjectId, ref.PlugRef.Workshop) && c.runtimeMatches(ref.SlotRef.ProjectId, ref.SlotRef.Workshop)
 }
 
 func (c *collectFilter) plugOrConnectedSlotMatches(plug *sdk.PlugRef, connectedSlots []sdk.SlotRef) bool {
+	if c.runtimeMatches(plug.ProjectId, plug.Workshop) {
+		return true
+	}
 	for _, slot := range connectedSlots {
-		if c.slotOrConnectedPlugMatches(&slot, nil) {
+		if c.runtimeMatches(slot.ProjectId, slot.Workshop) {
 			return true
 		}
 	}
-	if (c.projectId != plug.ProjectId) || (c.workshop != "" && plug.Workshop != c.workshop) {
-		return false
-	}
-	return true
+	return false
 }
 
 func (c *collectFilter) slotOrConnectedPlugMatches(slot *sdk.SlotRef, connectedPlugs []sdk.PlugRef) bool {
+	if c.runtimeMatches(slot.ProjectId, slot.Workshop) {
+		return true
+	}
 	for _, plug := range connectedPlugs {
-		if c.plugOrConnectedSlotMatches(&plug, nil) {
+		if c.runtimeMatches(plug.ProjectId, plug.Workshop) {
 			return true
 		}
 	}
-	if (c.projectId != slot.ProjectId) || (c.workshop != "" && slot.Workshop != c.workshop) {
-		return false
-	}
-	return true
+	return false
 }
 
 func (c *collectFilter) ifaceMatches(ifaceName string) bool {
@@ -138,7 +154,7 @@ func collectConnections(ifaceMgr *ifacestate.InterfaceManager, filter collectFil
 			continue
 		}
 
-		if !filter.plugOrConnectedSlotMatches(&cref.PlugRef, nil) && !filter.slotOrConnectedPlugMatches(&cref.SlotRef, nil) {
+		if !filter.connectionMatches(cref) {
 			continue
 		}
 		if !filter.ifaceMatches(cstate.Interface) {
@@ -232,54 +248,91 @@ func (b byCrefConnJSON) Less(i, j int) bool {
 
 // checkWorkshopExists ensures a workshop exists. The state must be locked.
 func checkWorkshopExists(ctx context.Context, manager *workshopstate.WorkshopManager, projectId, name string) error {
-	_, err := manager.Workshop(ctx, name, projectId)
-	return err
+	runtime, err := manager.Workshop(ctx, name, projectId)
+	if err != nil {
+		return err
+	}
+	user, _ := ctx.Value(workshop.ContextUser).(string)
+	if user == "" || runtime.User != user || runtime.Project.ProjectId != projectId || runtime.Name != name {
+		return fmt.Errorf("workshop not found")
+	}
+	return nil
 }
 
 func v1GetConnections(c *Command, r *http.Request, _ *userState) Response {
 	query := r.URL.Query()
-	projectId := query.Get("project-id")
-	workshop := query.Get("workshop")
-	ifaceName := query.Get("interface")
+	projectID, workshopName, capability := query.Get("project-id"), query.Get("workshop"), query.Get("capability")
 	qselect := query.Get("select")
-
-	if projectId == "" {
+	if projectID == "" && capability == "" {
 		return statusBadRequest("project-id must not be empty")
 	}
-
 	if qselect != "all" && qselect != "" {
 		return statusBadRequest("unsupported select qualifier")
 	}
-	onlyConnected := qselect == ""
-
-	if workshop != "" {
-		st := c.d.overlord.State()
-		st.Lock()
-		err := checkWorkshopExists(r.Context(), c.d.overlord.WorkshopManager(), projectId, workshop)
-		st.Unlock()
+	user, _ := r.Context().Value(workshop.ContextUser).(string)
+	if user == "" {
+		return statusForbidden("no authenticated host user")
+	}
+	if err := normalizeInterfaceSelector(capability, &projectID, &workshopName, user); err != nil {
+		return statusBadRequest("%w", err)
+	}
+	filter := collectFilter{projectId: projectID, workshop: workshopName, ifaceName: query.Get("interface"), connected: qselect == ""}
+	st := c.d.overlord.State()
+	st.Lock()
+	manager := c.d.overlord.WorkshopManager()
+	if capability != "" {
+		_, err := connectionRuntime(r.Context(), st, manager, projectID, workshopName)
 		if err != nil {
-			return statusNotFound("cannot access %q workshop: %w", workshop, err)
+			st.Unlock()
+			return statusNotFound("cannot access %q capability: %w", capability, err)
+		}
+	} else {
+		if _, err := manager.Project(r.Context(), projectID); err != nil {
+			st.Unlock()
+			return statusNotFound("cannot access project: %w", err)
+		}
+		if workshopName != "" {
+			if err := checkWorkshopExists(r.Context(), manager, projectID, workshopName); err != nil {
+				st.Unlock()
+				return statusNotFound("cannot access %q workshop: %w", workshopName, err)
+			}
+		}
+		records, err := workshop.CapabilityStates(st)
+		if err != nil {
+			st.Unlock()
+			return statusInternalError("cannot load capability declarations: %w", err)
+		}
+		for key, record := range records {
+			if record.User != user || key != workshop.CapabilityKey(user, record.Name) {
+				continue
+			}
+			for consumerKey, consumer := range record.Declared {
+				if consumerKey == consumer.Key() && consumer.ProjectID == projectID && (workshopName == "" || consumer.Workshop == workshopName) {
+					if filter.capabilities == nil {
+						filter.capabilities = make(map[string]bool)
+					}
+					filter.capabilities[key] = true
+					break
+				}
+			}
 		}
 	}
-
-	connsjson, err := collectConnections(c.d.overlord.InterfaceManager(), collectFilter{
-		projectId: projectId,
-		workshop:  workshop,
-		ifaceName: ifaceName,
-		connected: onlyConnected,
-	})
+	st.Unlock()
+	connsjson, err := collectConnections(c.d.overlord.InterfaceManager(), filter)
 	if err != nil {
 		return statusInternalError("collecting connection information failed: %w", err)
 	}
 	sort.Sort(byCrefConnJSON(connsjson.Established))
 	sort.Sort(byCrefConnJSON(connsjson.Undesired))
-
 	return SyncResponse(connsjson, http.StatusOK)
 }
 
 func newConnectionChange(st *state.State, user string, tasks []*state.TaskSet, reqData *interfaceAction) *state.Change {
-	summary := fmt.Sprintf("%s %s", cases.Title(language.BritishEnglish).String(reqData.Action),
-		fmt.Sprintf("%s/%s:%s", reqData.Plugs[0].Workshop, reqData.Plugs[0].Sdk, reqData.Plugs[0].Name))
+	endpoint := fmt.Sprintf("%s/%s:%s", reqData.Plugs[0].Workshop, reqData.Plugs[0].Sdk, reqData.Plugs[0].Name)
+	if reqData.Plugs[0].Capability != "" {
+		endpoint = fmt.Sprintf("capability/%s/%s:%s", reqData.Plugs[0].Capability, reqData.Plugs[0].Sdk, reqData.Plugs[0].Name)
+	}
+	summary := fmt.Sprintf("%s %s", cases.Title(language.BritishEnglish).String(reqData.Action), endpoint)
 
 	change := st.NewChange(reqData.Action, summary)
 	change.Set("user", user)
@@ -310,7 +363,7 @@ func v1PostConnections(c *Command, r *http.Request, _ *userState) Response {
 	}
 
 	user, ok := r.Context().Value(workshop.ContextUser).(string)
-	if !ok {
+	if !ok || user == "" {
 		return statusBadRequest("internal error: no user associated with the request")
 	}
 
@@ -321,26 +374,39 @@ func v1PostConnections(c *Command, r *http.Request, _ *userState) Response {
 	st.Lock()
 	defer st.Unlock()
 
-	checkInstalled := func(projectId, workshopName string) error {
-		if err := checkWorkshopExists(r.Context(), c.d.overlord.WorkshopManager(), projectId, workshopName); err != nil {
-			return err
+	type runtimeKey struct{ project, name string }
+	runtimes := make(map[runtimeKey]*workshop.Workshop)
+	loadRuntime := func(projectID, name string) (*workshop.Workshop, error) {
+		key := runtimeKey{project: projectID, name: name}
+		if runtime := runtimes[key]; runtime != nil {
+			return runtime, nil
 		}
-		return nil
+		runtime, err := connectionRuntime(r.Context(), st, c.d.overlord.WorkshopManager(), projectID, name)
+		if err == nil {
+			runtimes[key] = runtime
+		}
+		return runtime, err
 	}
 
 	for i := range a.Plugs {
+		if err := normalizeInterfaceSelector(a.Plugs[i].Capability, &a.Plugs[i].ProjectId, &a.Plugs[i].Workshop, user); err != nil {
+			return statusBadRequest("%w", err)
+		}
 		if a.Plugs[i].Workshop == "" && a.Plugs[i].Name == "" {
 			continue
 		}
-		if err := checkInstalled(a.Plugs[i].ProjectId, a.Plugs[i].Workshop); err != nil {
+		if _, err := loadRuntime(a.Plugs[i].ProjectId, a.Plugs[i].Workshop); err != nil {
 			return statusNotFound("cannot access %q workshop: %w", a.Plugs[i].Workshop, err)
 		}
 	}
 	for i := range a.Slots {
+		if err := normalizeInterfaceSelector(a.Slots[i].Capability, &a.Slots[i].ProjectId, &a.Slots[i].Workshop, user); err != nil {
+			return statusBadRequest("%w", err)
+		}
 		if a.Slots[i].Workshop == "" && a.Slots[i].Name == "" {
 			continue
 		}
-		if err := checkInstalled(a.Slots[i].ProjectId, a.Slots[i].Workshop); err != nil {
+		if _, err := loadRuntime(a.Slots[i].ProjectId, a.Slots[i].Workshop); err != nil {
 			return statusNotFound("cannot access %q workshop: %w", a.Slots[i].Workshop, err)
 		}
 	}
@@ -354,13 +420,12 @@ func v1PostConnections(c *Command, r *http.Request, _ *userState) Response {
 		if err != nil {
 			err = fmt.Errorf("cannot resolve connection: %w", err)
 		} else {
-			wsmgr := c.d.overlord.WorkshopManager()
 			var plugW, slotW *workshop.Workshop
-			plugW, err = wsmgr.Workshop(r.Context(), connRef.PlugRef.Workshop, connRef.PlugRef.ProjectId)
+			plugW, err = loadRuntime(connRef.PlugRef.ProjectId, connRef.PlugRef.Workshop)
 			if err != nil {
 				break
 			}
-			slotW, err = wsmgr.Workshop(r.Context(), connRef.SlotRef.Workshop, connRef.SlotRef.ProjectId)
+			slotW, err = loadRuntime(connRef.SlotRef.ProjectId, connRef.SlotRef.Workshop)
 			if err != nil {
 				break
 			}
@@ -384,13 +449,12 @@ func v1PostConnections(c *Command, r *http.Request, _ *userState) Response {
 		seen := map[interfaces.ConnRef]bool{}
 		for _, connRef := range conns {
 			var ts *state.TaskSet
-			wsmgr := c.d.overlord.WorkshopManager()
 			var plugW, slotW *workshop.Workshop
-			plugW, err = wsmgr.Workshop(r.Context(), connRef.PlugRef.Workshop, connRef.PlugRef.ProjectId)
+			plugW, err = loadRuntime(connRef.PlugRef.ProjectId, connRef.PlugRef.Workshop)
 			if err != nil {
 				break
 			}
-			slotW, err = wsmgr.Workshop(r.Context(), connRef.SlotRef.Workshop, connRef.SlotRef.ProjectId)
+			slotW, err = loadRuntime(connRef.SlotRef.ProjectId, connRef.SlotRef.Workshop)
 			if err != nil {
 				break
 			}

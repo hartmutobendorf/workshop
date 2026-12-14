@@ -44,10 +44,11 @@ import (
 // Manifest lists the components needed to construct a workshop. It augments
 // the workshop definition with specific versions of the base image and SDKs.
 type Manifest struct {
-	File   *workshop.File
-	Format sdk.Revision
-	Image  workshop.BaseImage
-	Sdks   []sdk.Setup
+	File         *workshop.File
+	Format       sdk.Revision
+	Image        workshop.BaseImage
+	Sdks         []sdk.Setup
+	Capabilities []workshop.CapabilityState
 }
 
 func (m *Manifest) maybeRevision(sk string) sdk.Revision {
@@ -87,7 +88,10 @@ func (w *WorkshopManager) LaunchManifests(ctx context.Context, project workshop.
 		project:         project,
 	}
 	_, manifests, err := a.launchOrRefreshManifests(ctx, names, false)
-	return manifests, err
+	if err != nil {
+		return nil, err
+	}
+	return a.withCapabilityManifests(ctx, manifests, false)
 }
 
 // RefreshManifests reconstructs the manifests that were used to create the
@@ -113,7 +117,12 @@ func (w *WorkshopManager) RefreshManifests(ctx context.Context, project workshop
 			userDataDir:     userDataDir,
 			project:         project,
 		}
-		return a.launchOrRefreshManifests(ctx, names, true)
+		current, latest, err := a.launchOrRefreshManifests(ctx, names, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		latest, err = a.withCapabilityManifests(ctx, latest, true)
+		return current, latest, err
 	case conflict.RefreshRestore:
 		format := w.backend.FormatRevision()
 
@@ -128,7 +137,8 @@ func (w *WorkshopManager) RefreshManifests(ctx context.Context, project workshop
 			}
 			manifests = append(manifests, *manifest)
 		}
-		return manifests, manifests, nil
+		manifests, err := w.appliedCapabilityManifests(ctx, project, manifests)
+		return manifests, manifests, err
 	default:
 		return nil, nil, errors.New("cannot refresh: internal error: unknown refresh option")
 	}
@@ -185,6 +195,24 @@ func (w *WorkshopManager) maybeDiscardWaitingRefresh(projectId string, file *wor
 		// Let CheckWorkshopHealth handle the error.
 		return nil, nil
 	}
+	for _, task := range chg.Tasks() {
+		var keys []string
+		if err := task.Get("capability-keys", &keys); err != nil && !errors.Is(err, state.ErrNoState) {
+			return nil, err
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		// A paused operation may have changed a shared service. Ordinary undo
+		// must restore its other consumers before removal can proceed.
+		if _, err := conflict.ResumeAfterWait(w.state, w.backend.FormatRevision(), file.Name, projectId, conflict.ChangeAbort, chg.Kind()); err != nil {
+			return nil, err
+		}
+		return nil, &conflict.ChangeConflictError{
+			ProjectId: projectId, Workshop: file.Name, ChangeKind: chg.Kind(),
+			ChangeStatus: chg.Status().String(), ChangeID: chg.ID(),
+		}
+	}
 
 	var stashed *Manifest
 	if chg.Kind() == "refresh" {
@@ -211,10 +239,11 @@ func (w *WorkshopManager) maybeDiscardWaitingRefresh(projectId string, file *wor
 
 type artifactFinder struct {
 	*WorkshopManager
-	user        *user.User
-	userDataDir string
-	project     workshop.Project
-	sdkVolumes  []workshop.SdkVolume
+	user             *user.User
+	userDataDir      string
+	project          workshop.Project
+	sdkVolumes       []workshop.SdkVolume
+	runtimeProjectID string
 }
 
 // launchOrRefreshManifests constructs new manifests for the given workshops.
@@ -566,32 +595,30 @@ func (a *artifactFinder) findLocalSdks(ctx context.Context, current *Manifest, l
 		}
 	}
 
-	action := "launch"
-	if current != nil {
-		action = "refresh"
-	}
-	installed := current.maybeRevision(sdk.Sketch)
+	if a.runtimeProjectID == "" {
+		action := "launch"
+		if current != nil {
+			action = "refresh"
+		}
+		installed := current.maybeRevision(sdk.Sketch)
 
-	meta, err := a.maybeFindSketchSdk(action, latest.Name, installed)
-	if err != nil {
-		return nil, err
-	}
-	if meta != nil {
-		sdks = append(sdks, *meta)
-	} else {
-		// If there's no sketch SDK, it's usually fine. But in rare
-		// cases (e.g. plug binding) the user might add the sketch SDK
-		// to the workshop definition. We shouldn't just ignore it,
-		// since it makes it harder to reason about the list of SDKs.
-		idx := slices.IndexFunc(latest.Sdks, func(s workshop.SdkRecord) bool {
-			return s.Source == sdk.SketchSource
-		})
-		if idx >= 0 {
-			return nil, fmt.Errorf("%q SDK not found, but appears in workshop definition", latest.Sdks[idx].Name)
+		meta, err := a.maybeFindSketchSdk(action, latest.Name, installed)
+		if err != nil {
+			return nil, err
+		}
+		if meta != nil {
+			sdks = append(sdks, *meta)
+		} else {
+			idx := slices.IndexFunc(latest.Sdks, func(s workshop.SdkRecord) bool {
+				return s.Source == sdk.SketchSource
+			})
+			if idx >= 0 {
+				return nil, fmt.Errorf("%q SDK not found, but appears in workshop definition", latest.Sdks[idx].Name)
+			}
 		}
 	}
 
-	return validateSdkMeta(a.project.ProjectId, latest, sdks)
+	return validateSdkMeta(cmp.Or(a.runtimeProjectID, a.project.ProjectId), latest, sdks)
 }
 
 func (a *artifactFinder) findTrySdk(ctx context.Context, base, sk string) (*sdk.Meta, error) {
@@ -749,7 +776,7 @@ func (a *artifactFinder) maybeFindSketchSdk(action, w string, installed sdk.Revi
 }
 
 func (a *artifactFinder) commitRevision(w, sk string, source sdk.Source, path string, installed sdk.Revision) (*sdk.Meta, error) {
-	target := workshop.LocalSdkDir(a.userDataDir, a.project.ProjectId, w, sk)
+	target := workshop.LocalSdkDir(a.userDataDir, cmp.Or(a.runtimeProjectID, a.project.ProjectId), w, sk)
 	revision, digest, err := sdk.CommitRevision(a.user, path, target, installed)
 	if err != nil {
 		return nil, err

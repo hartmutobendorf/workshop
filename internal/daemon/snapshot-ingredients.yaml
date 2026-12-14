@@ -4,16 +4,6 @@
 # internally to define or describe workshops. Field types may be omitted if
 # they're irrelevant to the snapshot format. Changes to this file may indicate
 # a need to expand the other snapshot format tests.
-File:
-  Name: string
-  Base: string
-  CPUs: int
-  Memory: string
-  Disk: string
-  Runtime: workshop.Runtime
-  Sdks: '[]workshop.SdkRecord'
-  Actions:
-  Connections:
 SdkRecord:
   Name: string
   Channel: string

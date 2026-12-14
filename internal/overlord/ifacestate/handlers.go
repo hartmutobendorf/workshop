@@ -51,6 +51,9 @@ func (m *InterfaceManager) doResolveInterfaces(task *state.Task, tomb *tomb.Tomb
 		return err
 	}
 
+	st := task.State()
+	st.Lock()
+	defer st.Unlock()
 	// Ensure all bound plugs exist in the repository.
 	if err = m.resolveWorkshopBindings(wp); err != nil {
 		return fmt.Errorf("invalid plug binding: %w", err)
@@ -58,7 +61,7 @@ func (m *InterfaceManager) doResolveInterfaces(task *state.Task, tomb *tomb.Tomb
 
 	// Ensure that connections requested via the workshop file use existing and
 	// compatible plugs and slots.
-	if err = m.resolveWorkshopConnections(wp); err != nil {
+	if err = m.resolveWorkshopConnections(task, wp); err != nil {
 		return err
 	}
 
@@ -93,7 +96,6 @@ func (m *InterfaceManager) doAutoConnect(task *state.Task, tomb *tomb.Tomb) (err
 	st.Lock()
 	defer st.Unlock()
 
-	chg := task.Change()
 	// If auto-connect is executed during refresh, chances are, that there are
 	// SDKs that are going to be reinstalled without any changes to their
 	// plugs. In this case, we should reconnect the manual connections that
@@ -102,7 +104,7 @@ func (m *InterfaceManager) doAutoConnect(task *state.Task, tomb *tomb.Tomb) (err
 	// preserved as some may have been remounted with `workshop remount`. The
 	// old connections are stored in the refresh Change when the old SDK's
 	// plugs and slots are disconnected.
-	preserved, err := handlersetup.WorkshopPreservedConns(chg, w)
+	preserved, err := handlersetup.TaskWorkshopPreservedConns(task)
 	if err != nil {
 		return err
 	}
@@ -111,7 +113,8 @@ func (m *InterfaceManager) doAutoConnect(task *state.Task, tomb *tomb.Tomb) (err
 	return m.connectAuto(task, wp, sk, preserved)
 }
 
-func (m *InterfaceManager) preserveConns(st *state.State, chg *state.Change, projectId, w, s string) error {
+func (m *InterfaceManager) preserveConns(task *state.Task, projectId, w, s string) error {
+	st := task.State()
 	refs, err := m.repo.Connections(projectId, w, s)
 	if err != nil {
 		return err
@@ -125,7 +128,7 @@ func (m *InterfaceManager) preserveConns(st *state.State, chg *state.Change, pro
 		return err
 	}
 
-	preserved, err := handlersetup.WorkshopPreservedConns(chg, w)
+	preserved, err := handlersetup.TaskWorkshopPreservedConns(task)
 	if err != nil {
 		return err
 	}
@@ -155,15 +158,21 @@ func (m *InterfaceManager) preserveConns(st *state.State, chg *state.Change, pro
 	}
 
 	if changed {
-		chg.Set(handlersetup.WorkshopPreservedConnsKey(w), preserved)
+		return handlersetup.SetTaskWorkshopPreservedConns(task, preserved)
 	}
 	return nil
 }
 
 func (m *InterfaceManager) batchAutoConnectTasks(wp *workshop.Workshop, sk sdk.Ref, refs []*interfaces.ConnRef, attrs map[string]schema.PreservedConn) *state.TaskSet {
 	connectTs := state.NewTaskSet()
-	var affected = map[sdk.Ref]bool{}
+	affected := map[sdk.Ref]bool{}
+	var capabilityKeys []string
 	for _, ref := range refs {
+		for _, key := range capabilityConnectionKeys(wp.User, ref) {
+			if !slices.Contains(capabilityKeys, key) {
+				capabilityKeys = append(capabilityKeys, key)
+			}
+		}
 		action := "Reconnect"
 		if attrs[ref.ID()].Auto {
 			action = "Connect"
@@ -202,20 +211,35 @@ func (m *InterfaceManager) batchAutoConnectTasks(wp *workshop.Workshop, sk sdk.R
 		tsk.Set("workshop", sk.Workshop)
 		tsk.Set("sdk", sk.Sdk)
 		tsk.Set("project", wp.Project)
+		if len(capabilityKeys) > 0 {
+			tsk.Set("capability-keys", capabilityKeys)
+		}
 	}
 
 	return connectTs
 }
 
 func workshopConns(wp *workshop.Workshop) []interfaces.ConnRef {
-	conns := []interfaces.ConnRef{}
-	for _, wconn := range wp.File.Connections {
-		conns = append(conns, interfaces.ConnRef{
-			PlugRef: sdk.PlugRef{ProjectId: wp.Project.ProjectId, Workshop: wp.Name, Sdk: wconn.PlugRef.Sdk, Name: wconn.PlugRef.Name},
-			SlotRef: sdk.SlotRef{ProjectId: wp.Project.ProjectId, Workshop: wp.Name, Sdk: wconn.SlotRef.Sdk, Name: wconn.SlotRef.Name},
-		})
+	conns := make([]interfaces.ConnRef, 0, len(wp.File.Connections))
+	for _, connection := range wp.File.Connections {
+		conns = append(conns, workshopConnectionRef(wp, connection))
 	}
 	return conns
+}
+
+func workshopConnectionRef(wp *workshop.Workshop, connection workshop.Connection) interfaces.ConnRef {
+	plugProject, plugWorkshop := wp.Project.ProjectId, wp.Name
+	if connection.PlugRef.Capability != "" {
+		plugProject, plugWorkshop = sdk.CapabilityProjectID(wp.User), connection.PlugRef.Capability
+	}
+	slotProject, slotWorkshop := wp.Project.ProjectId, wp.Name
+	if connection.SlotRef.Capability != "" {
+		slotProject, slotWorkshop = sdk.CapabilityProjectID(wp.User), connection.SlotRef.Capability
+	}
+	return interfaces.ConnRef{
+		PlugRef: sdk.PlugRef{ProjectId: plugProject, Workshop: plugWorkshop, Sdk: connection.PlugRef.Sdk, Name: connection.PlugRef.Name},
+		SlotRef: sdk.SlotRef{ProjectId: slotProject, Workshop: slotWorkshop, Sdk: connection.SlotRef.Sdk, Name: connection.SlotRef.Name},
+	}
 }
 
 // connectionStillDeclared reports whether a preserved connection still refers
@@ -236,7 +260,10 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 	if err != nil {
 		return err
 	}
-	wconns := workshopConns(wp)
+	wconns, err := m.capabilityWorkshopConnections(task, wp)
+	if err != nil {
+		return err
+	}
 
 	connectRefs := []*interfaces.ConnRef{}
 	connectAttrs := map[string]schema.PreservedConn{}
@@ -257,6 +284,13 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 		} else {
 			attrs = schema.PreservedConn{Auto: true}
 		}
+		if attrs.Auto && (sdk.IsCapabilityProjectID(connRef.PlugRef.ProjectId) || sdk.IsCapabilityProjectID(connRef.SlotRef.ProjectId)) && slices.Contains(wconns, *connRef) {
+			attrs.DynamicPlugAttrs = maps.Clone(attrs.DynamicPlugAttrs)
+			if attrs.DynamicPlugAttrs == nil {
+				attrs.DynamicPlugAttrs = make(map[string]any)
+			}
+			attrs.DynamicPlugAttrs["auto-explicit"] = "true"
+		}
 
 		slotRef := connRef.SlotRef
 		for _, slave := range slaves {
@@ -264,11 +298,15 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 			if _, ok := conns[slref.ID()]; ok {
 				continue
 			}
+			dynamic := map[string]any{"bind": connRef.ID()}
+			if attrs.DynamicPlugAttrs["auto-explicit"] == "true" {
+				dynamic["auto-explicit"] = "true"
+			}
 			connectRefs = append(connectRefs, slref)
 			// save associated binds as a dynamic attribute.
 			connectAttrs[slref.ID()] = schema.PreservedConn{
 				Auto:             attrs.Auto,
-				DynamicPlugAttrs: map[string]any{"bind": connRef.ID()},
+				DynamicPlugAttrs: dynamic,
 			}
 		}
 
@@ -284,10 +322,13 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 
 	for _, plug := range m.repo.Plugs(sk.ProjectId, sk.Workshop, sk.Sdk) {
 		candidates := m.repo.AutoConnectCandidateSlots(sk.ProjectId, sk.Workshop,
-			sk.Sdk, plug.Name, autoConnectChecker(wconns))
+			sk.Sdk, plug.Name, m.capabilityAutoConnectChecker(task, wp.User, wconns))
 
 		ref := plug.Ref()
-		master, slaves := MaybeBound(wp, ref)
+		master, slaves, err := m.maybeBoundInRuntime(wp, ref)
+		if err != nil {
+			return err
+		}
 		if master != ref {
 			// the plug is bound to, its connection will be setup together with
 			// its master.
@@ -302,11 +343,14 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 
 	for _, slot := range m.repo.Slots(sk.ProjectId, sk.Workshop, sk.Sdk) {
 		candidates := m.repo.AutoConnectCandidatePlugs(sk.ProjectId, sk.Workshop,
-			sk.Sdk, slot.Name, autoConnectChecker(wconns))
+			sk.Sdk, slot.Name, m.capabilityAutoConnectChecker(task, wp.User, wconns))
 
 		for _, plug := range candidates {
 			ref := plug.Ref()
-			master, slaves := MaybeBound(wp, ref)
+			master, slaves, err := m.maybeBoundInRuntime(wp, ref)
+			if err != nil {
+				return err
+			}
 			if master != ref {
 				// the plug is bound to, its connection will be setup together with
 				// its master.
@@ -333,7 +377,7 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 			return err
 		}
 		plugRef, slotRef := connRef.PlugRef, connRef.SlotRef
-		if plugRef.Sdk != sk.Sdk && slotRef.Sdk != sk.Sdk {
+		if plugRef.SdkRef() != sk && slotRef.SdkRef() != sk {
 			continue
 		}
 
@@ -342,8 +386,14 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 		if !connectionStillDeclared(attrs, plug, slot) {
 			continue
 		}
+		if _, err := m.capabilityConnectionAllowed(task, wp.User, connRef); err != nil {
+			continue
+		}
 
-		master, slaves := MaybeBound(wp, plugRef)
+		master, slaves, err := m.maybeBoundInRuntime(wp, plugRef)
+		if err != nil {
+			return err
+		}
 		if master != plugRef {
 			// the plug is bound to, the decision to reconnect (and attributes)
 			// are taken from its master. If the master was manually connected,
@@ -386,7 +436,8 @@ func (m *InterfaceManager) connectAuto(task *state.Task, wp *workshop.Workshop, 
 }
 
 func (m *InterfaceManager) batchDisconnectTasks(p workshop.Project, workshop, sdkName string,
-	refs []*interfaces.ConnRef) *state.TaskSet {
+	refs []*interfaces.ConnRef,
+) *state.TaskSet {
 	ts := state.NewTaskSet()
 
 	var prev *state.Task
@@ -442,7 +493,7 @@ func (m *InterfaceManager) doDisconnectInterfaces(task *state.Task, tomb *tomb.T
 		return err
 	}
 	if !forget {
-		if err := m.preserveConns(st, task.Change(), project.ProjectId, w, s); err != nil {
+		if err := m.preserveConns(task, project.ProjectId, w, s); err != nil {
 			return err
 		}
 	}
@@ -511,6 +562,14 @@ func (m *InterfaceManager) doConnect(task *state.Task, tomb *tomb.Tomb) error {
 	if err != nil {
 		return err
 	}
+	cref := &interfaces.ConnRef{PlugRef: plugRef, SlotRef: slotRef}
+	if err := checkCapabilityConflicts(st, user, cref, task.Change().ID()); err != nil {
+		return err
+	}
+	verifiedCapability, err := m.capabilityConnectionAllowed(task, user, cref)
+	if err != nil {
+		return err
+	}
 
 	conns, err := getConns(st)
 	if err != nil {
@@ -548,9 +607,14 @@ func (m *InterfaceManager) doConnect(task *state.Task, tomb *tomb.Tomb) error {
 	rev := revert.New()
 	defer rev.Fail()
 
-	cref := &interfaces.ConnRef{PlugRef: plugRef, SlotRef: slotRef}
+	var policyCheck checker
+	if !autoConnect || sdk.IsCapabilityProjectID(plugRef.ProjectId) || sdk.IsCapabilityProjectID(slotRef.ProjectId) {
+		policyCheck = func(plug *interfaces.ConnectedPlug, slot *interfaces.ConnectedSlot) (bool, error) {
+			return checkConnectionPolicy(plug, slot, autoConnect, verifiedCapability)
+		}
+	}
 	conn, err := m.repo.Connect(cref, plug.Attrs, plugDynamicAttrs,
-		slot.Attrs, slotDynamicAttrs, connectCheck)
+		slot.Attrs, slotDynamicAttrs, policyCheck)
 	if err != nil || conn == nil {
 		return err
 	}
@@ -675,6 +739,9 @@ func (m *InterfaceManager) doDisconnect(task *state.Task, tomb *tomb.Tomb) (err 
 
 	var user string
 	err = task.Change().Get("user", &user)
+	if err != nil {
+		return err
+	}
 
 	plugRef, slotRef, err := getPlugAndSlotRefs(task)
 	if err != nil {
@@ -682,6 +749,9 @@ func (m *InterfaceManager) doDisconnect(task *state.Task, tomb *tomb.Tomb) (err 
 	}
 
 	cref := interfaces.ConnRef{PlugRef: plugRef, SlotRef: slotRef}
+	if err := checkCapabilityConflicts(st, user, &cref, task.Change().ID()); err != nil {
+		return err
+	}
 
 	conns, err := getConns(st)
 	if err != nil {
@@ -808,6 +878,14 @@ func (m *InterfaceManager) undoDisconnect(task *state.Task, tomb *tomb.Tomb) (er
 	}
 	if slot == nil {
 		return fmt.Errorf("%q SDK has no slot named %q", cref.SlotRef.SdkRef().ShortRef(), cref.SlotRef.Name)
+	}
+	if sdk.IsCapabilityProjectID(plugRef.ProjectId) || sdk.IsCapabilityProjectID(slotRef.ProjectId) {
+		iface := m.repo.Interface(oldconn.Interface)
+		if iface == nil || !iface.MaintainConnection(plug, oldconn.StaticPlugAttrs, slot, oldconn.StaticSlotAttrs) {
+			delete(conns, cref.ID())
+			setConns(st, conns)
+			return nil
+		}
 	}
 
 	c, err := m.repo.Connect(&cref, oldconn.StaticPlugAttrs, oldconn.DynamicPlugAttrs,
@@ -1192,7 +1270,7 @@ func (m *InterfaceManager) remount(ctx context.Context, task *state.Task, plug *
 			if err != nil {
 				return err
 			}
-			if err = osutil.MkdirAllChown(source, 0755, uid, gid); err != nil {
+			if err = osutil.MkdirAllChown(source, 0o755, uid, gid); err != nil {
 				return err
 			}
 			task.State().Warnf("cannot find source %q for %q; created directory %q", oldSource, plug.ShortRef(), source)

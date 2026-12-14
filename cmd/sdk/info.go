@@ -105,6 +105,9 @@ func (c *CmdInfo) Run(cmd *cobra.Command, av []string) error {
 		if a.ProjectPath != b.ProjectPath {
 			return cmp.Compare(a.ProjectPath, b.ProjectPath)
 		}
+		if a.Capability != b.Capability {
+			return cmp.Compare(a.Capability, b.Capability)
+		}
 		return cmp.Compare(a.Workshop, b.Workshop)
 	})
 
@@ -175,23 +178,32 @@ func (c *CmdInfo) Run(cmd *cobra.Command, av []string) error {
 	}
 
 	maxRev = len("REV")
+	runtimeColumn := "WORKSHOP"
 	for _, it := range installed {
 		maxRev = max(maxRev, len(it.Revision))
+		if it.Capability != "" {
+			runtimeColumn = "RUNTIME"
+		}
 	}
 	tpl = "  %s%s\t%s\t%s\t%s\t" + baseTpl + archTpl + "%*s%s\n"
 	if len(installed) > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintf(w, "%s%s%s\n", esc.Bold, "INSTALLED", esc.End)
-		fmt.Fprintf(w, tpl, esc.Bold, "PROJECT", "WORKSHOP", "CHANNEL", "VERSION", "BASE", "ARCH", maxRev, "REV", esc.End)
+		fmt.Fprintf(w, tpl, esc.Bold, "PROJECT", runtimeColumn, "CHANNEL", "VERSION", "BASE", "ARCH", maxRev, "REV", esc.End)
 	}
 	for _, it := range installed {
 		project := cmdutil.ContractHome(it.ProjectPath)
+		runtime := it.Workshop
+		if it.Capability != "" {
+			project = "-"
+			runtime = "capability/" + it.Capability
+		}
 		channel := cmdutil.EmptyDash(it.Channel)
 		base := it.Base
 		if base == "" {
 			base = "all"
 		}
-		fmt.Fprintf(w, tpl, "", project, it.Workshop, channel, it.Version, base, it.Arch, maxRev, it.Revision, "")
+		fmt.Fprintf(w, tpl, "", project, runtime, channel, it.Version, base, it.Arch, maxRev, it.Revision, "")
 	}
 	w.Flush()
 

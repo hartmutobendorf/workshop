@@ -1151,3 +1151,21 @@ func (s *connectionsSuite) TestConnectionsSorting(c *check.C) {
 	c.Assert(s.Stdout(), check.Equals, expectedStdout)
 	c.Assert(s.Stderr(), check.Equals, "")
 }
+
+// TestConnectionsCapabilityWithoutProject checks that the owner can discover a
+// capability's disconnected secret plug without resolving a project directory.
+func (s *connectionsSuite) TestConnectionsCapabilityWithoutProject(c *check.C) {
+	s.RedirectClientToTestServer(func(w http.ResponseWriter, r *http.Request) {
+		c.Check(r.Method, check.Equals, http.MethodGet)
+		c.Assert(r.URL.Path, check.Equals, "/v1/connections")
+		c.Check(r.URL.Query(), check.DeepEquals, url.Values{"capability": {"github-readonly"}, "select": {"all"}})
+		EncodeResponseBody(c, w, map[string]any{"type": "sync", "result": client.Connections{
+			Plugs: []client.Plug{{Capability: "github-readonly", Sdk: "github-service", Name: "token", Interface: "secret"}},
+		}})
+	})
+	cmd := &CmdConnections{root: &CmdRoot{}}
+	command := cmd.Command()
+	cmd.noHeaders = true
+	c.Assert(cmd.Run(command, []string{"capability/github-readonly"}), check.IsNil)
+	c.Check(s.Stdout(), check.Matches, `(?s).*capability/github-readonly/github-service:token.*`)
+}

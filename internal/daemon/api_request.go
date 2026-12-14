@@ -18,6 +18,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/canonical/workshop/internal/overlord/workshopstate"
 	"github.com/canonical/workshop/internal/workshop"
 )
 
@@ -38,6 +39,9 @@ func withWorkshopInstanceID(next ResponseFunc) ResponseFunc {
 				instanceID,
 			)
 			r = r.WithContext(ctx)
+		}
+		if token := r.Header.Get(workshop.CapabilityRuntimeAuthHeader); token != "" {
+			r = r.WithContext(workshopstate.WithCapabilityRuntimeAuth(r.Context(), token))
 		}
 
 		return next(c, r, user)

@@ -85,6 +85,9 @@ type Mount struct {
 
 type Tunnel struct {
 	ProxyEntry
+	// PrivateSocket identifies a connection-scoped host Unix relay. It is
+	// never mounted into a workshop or exposed as a host network listener.
+	PrivateSocket string
 }
 
 type SshAgent struct {

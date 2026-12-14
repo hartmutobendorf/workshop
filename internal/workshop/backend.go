@@ -33,11 +33,13 @@ import (
 	"github.com/canonical/workshop/internal/sdk"
 )
 
-type ContextKeyProjectId string
-type ContextKeyUser string
-type ContextKeyWorkshopUser string
-type ContextKeyVsockCID string
-type ContextKeyWorkshopInstanceID string
+type (
+	ContextKeyProjectId          string
+	ContextKeyUser               string
+	ContextKeyWorkshopUser       string
+	ContextKeyVsockCID           string
+	ContextKeyWorkshopInstanceID string
+)
 
 const (
 	ContextProjectId = ContextKeyProjectId("project-id")
@@ -54,8 +56,8 @@ const (
 	Uid = 1000
 	Gid = 1000
 
-	RootUmask   = os.FileMode(0022)
-	NormalUmask = os.FileMode(0002)
+	RootUmask   = os.FileMode(0o022)
+	NormalUmask = os.FileMode(0o002)
 )
 
 var (
@@ -242,6 +244,20 @@ type Execution struct {
 type ExecContext struct {
 	Environment   map[string]string
 	WaitExecution func(ctx context.Context) error
+}
+
+// CapabilityRuntimeUpdater updates the definition and SDK snapshot identity
+// after an in-place capability SDK update. It must not relabel an unchanged
+// root filesystem as a different base image.
+type CapabilityRuntimeUpdater interface {
+	UpdateCapabilityRuntime(ctx context.Context, name string, file *File, format sdk.Revision, image BaseImage) error
+}
+
+// WorkshopFileUpdater persists an applied definition without rebuilding its
+// runtime. Capability-only reconciliation uses it after the shared dependency
+// transaction succeeds, and restores the previous definition on rollback.
+type WorkshopFileUpdater interface {
+	UpdateWorkshopFile(ctx context.Context, name string, file *File) error
 }
 
 type Backend interface {

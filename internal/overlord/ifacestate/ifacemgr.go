@@ -54,6 +54,7 @@ func New(s *state.State, r *state.TaskRunner) *InterfaceManager {
 
 	r.AddHandler("resolve-interfaces", OnDo(m.doResolveInterfaces), nil)
 	r.AddHandler("auto-connect", OnDo(m.doAutoConnect), nil)
+	r.AddHandler("reconcile-capability-connections", OnDo(m.doReconcileCapabilityConnections), nil)
 	r.AddHandler("auto-disconnect", OnDo(m.doDisconnectInterfaces), nil)
 
 	r.AddHandler("connect", OnDo(m.doConnect), OnUndo(m.undoConnect))
@@ -240,6 +241,9 @@ func (m *InterfaceManager) ensureBackendInit() error {
 			logger.Noticef("cannot copy Xauthority file for user %q, X11 applications may not work: %v", user, err)
 		}
 	}
+	if err := m.registerCapabilityEndpoints(workshopNames); err != nil {
+		return err
+	}
 	_, err = m.reloadConnections(workshopNames, "", "", "")
 	if err != nil {
 		return err
@@ -252,8 +256,8 @@ func (m *InterfaceManager) ensureBackendInit() error {
 // returns a list of fully populated connection references that can be
 // disconnected.
 func (m *InterfaceManager) ResolveDisconnect(
-	plugProject, plugWorkshop, plugSdk, plugName string, slotProject, slotWorkshop, slotSdk, slotName string, forget bool) ([]*interfaces.ConnRef, error) {
-
+	plugProject, plugWorkshop, plugSdk, plugName string, slotProject, slotWorkshop, slotSdk, slotName string, forget bool,
+) ([]*interfaces.ConnRef, error) {
 	var connected func(plugPrj, plugWs, plugSdk, plug, slotPrj, slotWs, slotSdk, slot string) (bool, error)
 	var connectedPlugOrSlot func(projectId, workshop, sdkName, plugOrSlotName string) ([]*interfaces.ConnRef, error)
 
@@ -439,6 +443,17 @@ func (m *InterfaceManager) reloadConnections(workshopNames map[string][]string, 
 		if plugInfo == nil || slotInfo == nil {
 			continue
 		}
+		if sdk.IsCapabilityProjectID(connRef.PlugRef.ProjectId) || sdk.IsCapabilityProjectID(connRef.SlotRef.ProjectId) {
+			user, ownerErr := m.capabilityConnectionOwner(connRef)
+			_, relationshipErr := m.capabilityConnectionAllowedOnReload(user, connRef)
+			iface := m.repo.Interface(connState.Interface)
+			if ownerErr != nil || relationshipErr != nil || iface == nil ||
+				!iface.MaintainConnection(plugInfo, connState.StaticPlugAttrs, slotInfo, connState.StaticSlotAttrs) {
+				delete(conns, connId)
+				connStateChanged = true
+				continue
+			}
+		}
 
 		staticPlugAttrs := connState.StaticPlugAttrs
 		staticSlotAttrs := connState.StaticSlotAttrs
@@ -494,19 +509,26 @@ func (m *InterfaceManager) resolveWorkshopBindings(w *workshop.Workshop) error {
 	return nil
 }
 
-func (m *InterfaceManager) resolveWorkshopConnections(w *workshop.Workshop) error {
-	for _, conn := range w.File.Connections {
-		if _, ok := w.Sdks[conn.PlugRef.Sdk]; !ok {
-			return fmt.Errorf("invalid connection between %q and %q: %q SDK not found", conn.PlugRef, conn.SlotRef, conn.PlugRef.Sdk)
+func (m *InterfaceManager) resolveWorkshopConnections(task *state.Task, w *workshop.Workshop) error {
+	for i, conn := range workshopConns(w) {
+		definition := w.File.Connections[i]
+		if definition.PlugRef.Capability == "" {
+			if _, ok := w.Sdks[conn.PlugRef.Sdk]; !ok {
+				return fmt.Errorf("invalid connection between %q and %q: %q SDK not found", definition.PlugRef, definition.SlotRef, conn.PlugRef.Sdk)
+			}
 		}
-		if _, ok := w.Sdks[conn.SlotRef.Sdk]; !ok {
-			return fmt.Errorf("invalid connection between %q and %q: %q SDK not found", conn.PlugRef, conn.SlotRef, conn.SlotRef.Sdk)
+		if definition.SlotRef.Capability == "" {
+			if _, ok := w.Sdks[conn.SlotRef.Sdk]; !ok {
+				return fmt.Errorf("invalid connection between %q and %q: %q SDK not found", definition.PlugRef, definition.SlotRef, conn.SlotRef.Sdk)
+			}
 		}
-
-		_, err := m.repo.ResolveConnect(w.Project.ProjectId, w.Name, conn.PlugRef.Sdk, conn.PlugRef.Name,
-			w.Project.ProjectId, w.Name, conn.SlotRef.Sdk, conn.SlotRef.Name)
+		if _, err := m.capabilityConnectionAllowed(task, w.User, &conn); err != nil {
+			return err
+		}
+		_, err := m.repo.ResolveConnect(conn.PlugRef.ProjectId, conn.PlugRef.Workshop, conn.PlugRef.Sdk, conn.PlugRef.Name,
+			conn.SlotRef.ProjectId, conn.SlotRef.Workshop, conn.SlotRef.Sdk, conn.SlotRef.Name)
 		if err != nil {
-			return fmt.Errorf("invalid connection between %q and %q: %w", conn.PlugRef, conn.SlotRef, err)
+			return fmt.Errorf("invalid connection between %q and %q: %w", definition.PlugRef, definition.SlotRef, err)
 		}
 	}
 	return nil

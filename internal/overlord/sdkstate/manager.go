@@ -64,6 +64,7 @@ type SdkVolume struct {
 type SdkInstalled struct {
 	ProjectPath string `json:"project-path"`
 	Workshop    string `json:"workshop"`
+	Capability  string `json:"capability,omitempty"`
 	Channel     string `json:"channel,omitempty"`
 	Base        string `json:"base,omitempty"`
 	Arch        string `json:"architecture,omitempty"`
@@ -345,7 +346,7 @@ func (w *SdkManager) fillInstalled(ctx context.Context, name string, full *SdkFu
 					arch = "all"
 				}
 
-				full.Installed = append(full.Installed, SdkInstalled{
+				installed := SdkInstalled{
 					SdkVolume: SdkVolume{
 						Name:     s.Name,
 						Version:  file.Version,
@@ -358,7 +359,13 @@ func (w *SdkManager) fillInstalled(ctx context.Context, name string, full *SdkFu
 					Channel:     channel,
 					Base:        file.Base,
 					Arch:        arch,
-				})
+				}
+				if sdk.IsCapabilityProjectID(pid) {
+					installed.Capability = winfo.Name
+					installed.Workshop = ""
+					installed.ProjectPath = ""
+				}
+				full.Installed = append(full.Installed, installed)
 			}
 		}
 	}

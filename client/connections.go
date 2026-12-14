@@ -56,6 +56,9 @@ type ConnectionOptions struct {
 	// Workshop selects connections with the workshop on one of the sides, as well
 	// as plugs and slots of a given workshop.
 	Workshop string
+	// Capability selects one of the authenticated user's named capabilities.
+	// It is mutually exclusive with ProjectId and Workshop.
+	Capability string
 	// Interface selects connections, plugs or slots using given interface.
 	Interface string
 	// All when true, selects established and undesired connections as well
@@ -73,6 +76,9 @@ func (client *Client) Connections(opts *ConnectionOptions) (Connections, error) 
 	}
 	if opts != nil && opts.Workshop != "" {
 		query.Set("workshop", opts.Workshop)
+	}
+	if opts != nil && opts.Capability != "" {
+		query.Set("capability", opts.Capability)
 	}
 	if opts != nil && opts.Interface != "" {
 		query.Set("interface", opts.Interface)
@@ -94,20 +100,20 @@ func (client *Client) performInterfaceAction(sa *InterfaceAction) (changeID stri
 }
 
 // Disconnect breaks the connection between a plug and a slot.
-func (client *Client) Disconnect(plugProjectId, plugWorkshop, plugSdkName, plugName, slotProjectId, slotWorkshop, slotSdkName, slotName string, opts *DisconnectOptions) (changeID string, err error) {
+func (client *Client) Disconnect(plug PlugRef, slot SlotRef, opts *DisconnectOptions) (changeID string, err error) {
 	return client.performInterfaceAction(&InterfaceAction{
 		Action: "disconnect",
 		Forget: opts != nil && opts.Forget,
-		Plugs:  []Plug{{ProjectId: plugProjectId, Workshop: plugWorkshop, Sdk: plugSdkName, Name: plugName}},
-		Slots:  []Slot{{ProjectId: slotProjectId, Workshop: slotWorkshop, Sdk: slotSdkName, Name: slotName}},
+		Plugs:  []Plug{{ProjectId: plug.ProjectId, Workshop: plug.Workshop, Capability: plug.Capability, Sdk: plug.Sdk, Name: plug.Name}},
+		Slots:  []Slot{{ProjectId: slot.ProjectId, Workshop: slot.Workshop, Capability: slot.Capability, Sdk: slot.Sdk, Name: slot.Name}},
 	})
 }
 
-// Connects a plug and a slot.
-func (client *Client) Connect(plugProjectId, plugWorkshop, plugSdkName, plugName, slotProjectId, slotWorkshop, slotSdkName, slotName string, opts *DisconnectOptions) (changeID string, err error) {
+// Connect connects a plug and a slot using their explicit endpoint identities.
+func (client *Client) Connect(plug PlugRef, slot SlotRef) (changeID string, err error) {
 	return client.performInterfaceAction(&InterfaceAction{
 		Action: "connect",
-		Plugs:  []Plug{{ProjectId: plugProjectId, Workshop: plugWorkshop, Sdk: plugSdkName, Name: plugName}},
-		Slots:  []Slot{{ProjectId: slotProjectId, Workshop: slotWorkshop, Sdk: slotSdkName, Name: slotName}},
+		Plugs:  []Plug{{ProjectId: plug.ProjectId, Workshop: plug.Workshop, Capability: plug.Capability, Sdk: plug.Sdk, Name: plug.Name}},
+		Slots:  []Slot{{ProjectId: slot.ProjectId, Workshop: slot.Workshop, Capability: slot.Capability, Sdk: slot.Sdk, Name: slot.Name}},
 	})
 }

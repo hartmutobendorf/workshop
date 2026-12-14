@@ -105,11 +105,15 @@ func (p PlugOrBind) MarshalYAML() (any, error) {
 }
 
 type PlugRef struct {
-	Sdk  string
-	Name string
+	Capability string
+	Sdk        string
+	Name       string
 }
 
 func (p PlugRef) String() string {
+	if p.Capability != "" {
+		return fmt.Sprintf("capability/%s/%s:%s", p.Capability, p.Sdk, p.Name)
+	}
 	return fmt.Sprintf("%s:%s", p.Sdk, p.Name)
 }
 
@@ -125,20 +129,33 @@ func (b *PlugRef) UnmarshalYAML(value *yaml.Node) error {
 	if len(parts) != 2 {
 		return fmt.Errorf("%q is not a valid plug or slot reference (use <sdk>:<plug or slot>)", refStr)
 	}
-	if len(parts[0]) == 0 {
+
+	var capability string
+	if strings.HasPrefix(parts[0], "capability/") {
+		path := strings.Split(parts[0], "/")
+		if len(path) != 3 || path[2] == "" {
+			return fmt.Errorf("%q is not a valid plug or slot reference (use capability/<name>/<sdk>:<plug or slot>)", refStr)
+		}
+		if err := validateCapabilityName(path[1]); err != nil {
+			return fmt.Errorf("%q is not a valid plug or slot reference: %w", refStr, err)
+		}
+		if err := sdk.ValidatePlugName(parts[1]); err != nil {
+			return fmt.Errorf("%q is not a valid plug or slot reference: invalid endpoint name %q", refStr, parts[1])
+		}
+		capability, parts[0] = path[1], path[2]
+	} else if parts[0] == "" {
 		parts[0] = sdk.System.String()
 	}
 	if err := sdk.ValidateName(parts[0]); err != nil {
 		return fmt.Errorf("%q is not a valid plug or slot reference: %w", refStr, err)
 	}
 
-	b.Sdk = parts[0]
-	b.Name = parts[1]
+	*b = PlugRef{Capability: capability, Sdk: parts[0], Name: parts[1]}
 	return nil
 }
 
 func (b PlugRef) MarshalYAML() (any, error) {
-	return fmt.Sprintf("%s:%s", b.Sdk, b.Name), nil
+	return b.String(), nil
 }
 
 type SdkRecord struct {
@@ -267,15 +284,16 @@ func (r *Runtime) UnmarshalText(text []byte) error {
 }
 
 type File struct {
-	Name        string            `yaml:"name"`
-	Base        string            `yaml:"base"`
-	Runtime     Runtime           `yaml:"runtime,omitempty"`
-	CPUs        int               `yaml:"cpus,omitempty"`
-	Memory      string            `yaml:"memory,omitempty"`
-	Disk        string            `yaml:"disk,omitempty"`
-	Sdks        []SdkRecord       `yaml:"sdks,omitempty"`
-	Connections []Connection      `yaml:"connections,omitempty"`
-	Actions     map[string]Action `yaml:"actions,omitempty"`
+	Name         string                  `yaml:"name"`
+	Base         string                  `yaml:"base"`
+	Runtime      Runtime                 `yaml:"runtime,omitempty"`
+	CPUs         int                     `yaml:"cpus,omitempty"`
+	Memory       string                  `yaml:"memory,omitempty"`
+	Disk         string                  `yaml:"disk,omitempty"`
+	Sdks         []SdkRecord             `yaml:"sdks,omitempty"`
+	Capabilities []CapabilityRequirement `yaml:"capabilities,omitempty"`
+	Connections  []Connection            `yaml:"connections,omitempty"`
+	Actions      map[string]Action       `yaml:"actions,omitempty"`
 }
 
 func (f *File) UnmarshalYAML(value *yaml.Node) error {
@@ -352,6 +370,10 @@ func ValidateFile(file *File) error {
 	}
 
 	if err := validateSdks(file.Sdks); err != nil {
+		return err
+	}
+
+	if err := validateCapabilities(file.Capabilities); err != nil {
 		return err
 	}
 
@@ -452,6 +474,9 @@ func validateBinding(sdks []SdkRecord) error {
 				continue
 			}
 			mr := *p.Bind
+			if mr.Capability != "" {
+				return fmt.Errorf("cannot bind plug %q across capability runtimes", mr.String())
+			}
 			sl := PlugRef{Sdk: s.Name, Name: name}
 			masters[mr] = append(masters[mr], sl)
 			slaves[sl] = mr
@@ -489,38 +514,57 @@ func validateBinding(sdks []SdkRecord) error {
 	return nil
 }
 
-func isBound(plug PlugRef, wf *File) bool {
-	return slices.ContainsFunc(wf.Sdks, func(s SdkRecord) bool {
+func isBound(plug PlugRef, sdks []SdkRecord) bool {
+	return slices.ContainsFunc(sdks, func(s SdkRecord) bool {
 		if s.Name != plug.Sdk {
 			return false
 		}
 
-		for name, p := range s.Plugs {
-			if name == plug.Name && p.Bind != nil {
-				return true
-			}
-		}
-		return false
+		p, ok := s.Plugs[plug.Name]
+		return ok && p.Bind != nil
 	})
 }
 
 func validateConnections(wfile *File) error {
 	for _, conn := range wfile.Connections {
-		if isBound(conn.PlugRef, wfile) {
-			return fmt.Errorf(`cannot connect plug %q to slot %q: plug is bound`,
-				conn.PlugRef.String(), conn.SlotRef.String())
-		}
+		for i, ref := range [2]PlugRef{conn.PlugRef, conn.SlotRef} {
+			sdks, err := connectionSdks(wfile, ref)
+			if err != nil {
+				return fmt.Errorf("cannot connect plug %q to slot %q: %w", conn.PlugRef.String(), conn.SlotRef.String(), err)
+			}
 
-		if !slices.ContainsFunc(wfile.Sdks, func(r SdkRecord) bool { return r.Name == conn.PlugRef.Sdk || IsImplicitSdk(conn.PlugRef.Sdk) }) {
-			return fmt.Errorf(`cannot connect plug %q to slot %q: workshop %q has no SDK named %q`,
-				conn.PlugRef.String(), conn.SlotRef.String(), wfile.Name, conn.PlugRef.Sdk)
+			implicit := IsImplicitSdk(ref.Sdk)
+			owner, name := "workshop", wfile.Name
+			if ref.Capability != "" {
+				implicit = sdk.IsSystem(ref.Sdk)
+				owner, name = "capability", ref.Capability
+			}
+			if !implicit && !slices.ContainsFunc(sdks, func(r SdkRecord) bool { return r.Name == ref.Sdk }) {
+				return fmt.Errorf("cannot connect plug %q to slot %q: %s %q has no SDK named %q",
+					conn.PlugRef.String(), conn.SlotRef.String(), owner, name, ref.Sdk)
+			}
+			if i == 0 && isBound(ref, sdks) {
+				return fmt.Errorf("cannot connect plug %q to slot %q: plug is bound", conn.PlugRef.String(), conn.SlotRef.String())
+			}
 		}
-		if !slices.ContainsFunc(wfile.Sdks, func(r SdkRecord) bool { return r.Name == conn.SlotRef.Sdk || IsImplicitSdk(conn.SlotRef.Sdk) }) {
-			return fmt.Errorf(`cannot connect plug %q to slot %q: workshop %q has no SDK named %q`,
-				conn.PlugRef.String(), conn.SlotRef.String(), wfile.Name, conn.SlotRef.Sdk)
+		if conn.PlugRef.Capability != "" && conn.SlotRef.Capability != "" {
+			return fmt.Errorf("cannot connect plug %q to slot %q: capability connections must include the consuming workshop",
+				conn.PlugRef.String(), conn.SlotRef.String())
 		}
 	}
 	return nil
+}
+
+func connectionSdks(file *File, ref PlugRef) ([]SdkRecord, error) {
+	if ref.Capability == "" {
+		return file.Sdks, nil
+	}
+	for _, capability := range file.Capabilities {
+		if capability.Name == ref.Capability {
+			return capability.Sdks, nil
+		}
+	}
+	return nil, fmt.Errorf("workshop %q has no capability named %q", file.Name, ref.Capability)
 }
 
 func validateActions(wfile *File) error {

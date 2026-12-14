@@ -80,7 +80,7 @@ func checkPlugConnectionConstraints1(connc *ConnectCandidate, constraints *asser
 		return err
 	}
 
-	if plugSdk.ProjectId != slotSdk.ProjectId || plugSdk.Workshop != slotSdk.Workshop {
+	if !connc.sameRuntimeOrCapability() {
 		return fmt.Errorf("%q cannot be connected to the %q (SDK from a different workshop)", connc.Plug.Ref().String(), connc.Slot.Ref().String())
 	}
 
@@ -213,7 +213,7 @@ func checkSlotConnectionConstraints1(connc *ConnectCandidate, constraints *asser
 		return err
 	}
 
-	if plugSdk.ProjectId != slotSdk.ProjectId || plugSdk.Workshop != slotSdk.Workshop {
+	if !connc.sameRuntimeOrCapability() {
 		return fmt.Errorf("%q cannot be connected to the %q (SDK from a different workshop)", connc.Plug.Ref().String(), connc.Slot.Ref().String())
 	}
 

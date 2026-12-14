@@ -106,7 +106,7 @@ var (
 	oneSdk = []workshop.SdkRecord{{Name: "one", Channel: "latest/stable"}}
 
 	oneSdkHealthCheck = map[string]map[string]string{
-		"one": map[string]string{hookstate.CheckHealth.String(): ""},
+		"one": {hookstate.CheckHealth.String(): ""},
 	}
 )
 
@@ -120,11 +120,11 @@ func (s *healthSuite) launchWorkshopWithSDKs(c *check.C, sdks []workshop.SdkReco
 	defer ws.Close()
 
 	for _, sk := range sdks {
-		err = ws.MkdirAll(sdk.SdkHooksDir(sk.Name), 0744)
+		err = ws.MkdirAll(sdk.SdkHooksDir(sk.Name), 0o744)
 		c.Check(err, check.IsNil)
 
 		for name, hook := range hooks[sk.Name] {
-			c.Assert(ws.WriteFile(sdk.SdkHookPath(sk.Name, name), []byte(hook), 0644), check.IsNil)
+			c.Assert(ws.WriteFile(sdk.SdkHookPath(sk.Name, name), []byte(hook), 0o644), check.IsNil)
 		}
 	}
 
@@ -243,6 +243,62 @@ func (s *healthSuite) TestWorkshopHealthMissingProject(c *check.C) {
 	c.Check(warnings, check.HasLen, 1)
 	warning := fmt.Sprintf(`cannot find project directory %q for workshop "ws"`, s.project.Path)
 	c.Check(warnings[0].String(), check.Equals, warning)
+}
+
+func (s *healthSuite) TestCapabilityHealthUsesPersistedOwnershipWithoutProjectDirectory(c *check.C) {
+	s.state.Lock()
+	defer s.state.Unlock()
+	owner := "testuser"
+	project := workshop.CapabilityProject(owner)
+	file := &workshop.File{Name: "shared-service", Base: "ubuntu@24.04"}
+	ctx := context.WithValue(s.ctx, workshop.ContextProjectId, project.ProjectId)
+	snapshot := workshop.BaseOnly(sdk.R(1), file.Base, workshop.RuntimeLXDContainer, "fakeimage123")
+	c.Assert(s.backend.LaunchOrRebuildWorkshop(ctx, file, snapshot), check.IsNil)
+	runtime, err := s.backend.Workshop(ctx, file.Name)
+	c.Assert(err, check.IsNil)
+	c.Assert(runtime.Project.Path, check.Equals, "")
+	// Provisional ownership is published before any applied reference exists.
+	// Origin is source resolution metadata, not a required runtime mount.
+	record := workshop.CapabilityState{User: owner, Name: file.Name, File: file, Origin: s.project}
+	workshop.SetCapabilityStates(s.state, map[string]workshop.CapabilityState{workshop.CapabilityKey(owner, file.Name): record})
+	c.Assert(os.RemoveAll(s.project.Path), check.IsNil)
+	health := healthstate.WorkshopHealth(s.state, runtime)
+	c.Check(health.Status, check.Equals, healthstate.StoppedStatus)
+	c.Check(health.Code, check.Equals, "")
+	c.Assert(s.backend.StartWorkshop(ctx, file.Name), check.IsNil)
+	health = healthstate.WorkshopHealth(s.state, runtime)
+	c.Check(health.Status, check.Equals, healthstate.ReadyStatus)
+	c.Check(health.Code, check.Equals, "")
+	c.Check(s.state.AllWarnings(), check.HasLen, 0)
+}
+
+func (s *healthSuite) TestCapabilityHealthRejectsUnverifiedOwnership(c *check.C) {
+	s.state.Lock()
+	defer s.state.Unlock()
+	owner := "testuser"
+	name := "shared-service"
+	runtime := &workshop.Workshop{User: owner, Name: name, Project: workshop.CapabilityProject(owner), Running: true}
+	key := workshop.CapabilityKey(owner, name)
+	for _, record := range []*workshop.CapabilityState{
+		nil,
+		{User: "another-user", Name: name},
+		{User: owner, Name: "another-service"},
+		{User: "", Name: name},
+	} {
+		records := make(map[string]workshop.CapabilityState)
+		if record != nil {
+			records[key] = *record
+		}
+		workshop.SetCapabilityStates(s.state, records)
+		health := healthstate.WorkshopHealth(s.state, runtime)
+		c.Check(health.Status, check.Equals, healthstate.ErrorStatus)
+		c.Check(health.Code, check.Equals, "invalid-capability")
+	}
+	workshop.SetCapabilityStates(s.state, map[string]workshop.CapabilityState{key: {User: owner, Name: name}})
+	runtime.Project = workshop.CapabilityProject("another-user")
+	health := healthstate.WorkshopHealth(s.state, runtime)
+	c.Check(health.Status, check.Equals, healthstate.ErrorStatus)
+	c.Check(health.Code, check.Equals, "invalid-capability")
 }
 
 func (s *healthSuite) TestWorkshopHealthOperationInProgress(c *check.C) {
